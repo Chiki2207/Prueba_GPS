@@ -1,8 +1,31 @@
 import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import morgan from "morgan";
 import { tryParseXexunText } from "./parseGprmc.js";
 import { startXexunTcpServer } from "./tcpXexun.js";
+import { GpsStore } from "./store.js";
+import { createGeolocator } from "./geolocate.js";
+import { createPanelRouter } from "./panel.js";
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// Variables locales (usuario/contraseña del panel, clave de Google...) en .env, que no va a git.
+try {
+  process.loadEnvFile(path.join(ROOT, ".env"));
+} catch {
+  // sin .env: el panel queda desactivado hasta configurarlo
+}
+
+const store = new GpsStore({ dir: process.env.GPS_DATA_DIR || path.join(ROOT, "data") }).load();
+const geolocator = createGeolocator();
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    store.flush();
+    process.exit(0);
+  });
+}
 
 const PORT = Number(process.env.PORT) || 5002;
 /** TCP para protocolo Xexun binario (FA AF). 0 = desactivado. Por defecto 5003 (el 5002 queda libre para HTTP). */
@@ -155,6 +178,9 @@ app.post("/api/position", (req, res) => {
   return res.json({ ok: true, position: row });
 });
 
+// Panel web del GPS: /panel (mapa, recorrido, batería, estado) y /api/gps/* — con usuario y contraseña.
+app.use(createPanelRouter({ store, geolocatorName: geolocator.provider }));
+
 app.use((req, res) => {
   res.status(404).json({ error: "Not found" });
 });
@@ -167,7 +193,7 @@ if (TCP_PORT > 0 && TCP_PORT === PORT) {
 }
 
 if (TCP_PORT > 0) {
-  startXexunTcpServer(TCP_PORT, { sendAck: tcpSendAck });
+  startXexunTcpServer(TCP_PORT, { sendAck: tcpSendAck, store, geolocator });
 } else {
   console.log("[TCP-Xexun] desactivado (TCP_PORT=0)");
 }
@@ -184,6 +210,9 @@ server.listen(PORT, "0.0.0.0", () => {
     );
     console.log(
       `  Rastreador Topin (mascotas, tramas 78 78): mismo puerto → SMS SERVER#IP#${TCP_PORT}# (log con [TOPIN] / [GPS-TOPIN])`,
+    );
+    console.log(
+      `  GET  /panel         — mapa del GPS (${process.env.GPS_PANEL_USER && process.env.GPS_PANEL_PASS ? "con usuario y contraseña" : "DESACTIVADO: falta GPS_PANEL_USER/GPS_PANEL_PASS en .env"}) | geolocalización WiFi/antenas: ${geolocator.provider}`,
     );
   }
   console.log("  GET  /health        — estado (incluye puerto TCP si aplica)");

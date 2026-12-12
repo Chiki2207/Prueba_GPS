@@ -98,7 +98,7 @@ function describePacket(dec) {
 }
 
 export function startXexunTcpServer(port, options = {}) {
-  const { sendAck = true } = options;
+  const { sendAck = true, store = null, geolocator = null } = options;
   if (!port || port < 1) return null;
 
   const server = net.createServer((socket) => {
@@ -124,7 +124,7 @@ export function startXexunTcpServer(port, options = {}) {
         } else if (chunk.length >= 2 && chunk[0] === 0x78 && chunk[1] === 0x78) {
           protocol = "topin";
           console.log(`[TCP] ${id} | protocolo Topin detectado (trama 78 78)`);
-          session = createTopinSession(socket, id);
+          session = createTopinSession(socket, id, { store, geolocator });
         }
       }
       if (session) {
@@ -175,6 +175,7 @@ export function startXexunTcpServer(port, options = {}) {
       console.error(`[TCP-Xexun] error socket ${id}:`, e.message);
     });
     socket.on("close", () => {
+      session?.onClose?.();
       if (totalBytes === 0) {
         console.log(
           `[TCP-Xexun] cierre ${id} | sin datos (0 bytes) — suele ser sondeo de red o cliente que no mandó carga; no es todavía una trama del GPS`,

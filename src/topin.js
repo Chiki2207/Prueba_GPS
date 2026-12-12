@@ -31,11 +31,15 @@ export const TOPIN_TYPES = {
   0x1a: "WiFi + antenas (formato 2)",
   0x30: "pide hora",
   0x41: "número SOS",
+  0x57: "sincronización (vacío)",
   0x69: "WiFi",
   0x92: "vibración activada",
   0x93: "vibración desactivada",
   0x94: "alarma de vibración",
+  0x98: "intervalo de reporte",
   0x99: "alarma SOS",
+  0xb3: "ICCID de la SIM",
+  0xfc: "firmware",
 };
 
 const WIFI_TYPES = new Set([0x17, 0x18, 0x19, 0x1a, 0x69]);
@@ -205,7 +209,7 @@ export function parseGps2(content) {
  */
 export function parseWifiLbs(type, length, content) {
   if (content.length < 6) return { error: "reporte WiFi incompleto" };
-  const out = { timestampMs: bcdTimeMs(content, 0), wifi: [], cells: [], alarms: [] };
+  const out = { timestampMs: bcdTimeMs(content, 0), wifi: [], cells: [], alarms: [], wideCells: false };
   let o = 6;
   for (let i = 0; i < length && o + 7 <= content.length; i++, o += 7) {
     out.wifi.push({
@@ -220,6 +224,7 @@ export function parseWifiLbs(type, length, content) {
   o += 4;
   const remaining = content.length - o;
   const wide = type === 0x1a || remaining >= cellCount * 9;
+  out.wideCells = wide;
   const size = wide ? 9 : 5;
   for (let i = 0; i < cellCount && o + size <= content.length; i++, o += size) {
     out.cells.push(
@@ -237,7 +242,7 @@ export function parseStatus(content) {
   const s = {
     battery: content[0],
     firmware: content[1],
-    timezone: content[2],
+    timezone: content[2] > 127 ? content[2] - 256 : content[2], // con signo: 0xFB = -5 (Colombia)
     intervalRaw: content[3],
   };
   let o = 4;
@@ -298,15 +303,78 @@ function describeWifiLbs(w) {
   return parts.join(" | ");
 }
 
+function asciiText(buf) {
+  return buf.toString("latin1").replace(/[^\x20-\x7e]/g, "").trim();
+}
+
+/** Firmware (0xFC): "ZX910.LA.26.20260526#FC552F...#" -> { firmware, model }. */
+export function parseFirmware(content) {
+  const text = asciiText(content);
+  const firmware = text.split("#")[0];
+  return { firmware, model: firmware.split(".")[0] || undefined, raw: text };
+}
+
 /**
  * Atiende una conexión TCP Topin: junta paquetes, corta tramas, responde lo que el equipo
  * espera (login, hora, confirmaciones) y escribe todo en el log.
+ *
+ * Opcional: `store` (GpsStore) guarda estado y recorrido; `geolocator` convierte WiFi/antenas
+ * en coordenadas aproximadas.
  */
 export function createTopinSession(socket, id, options = {}) {
   const log = options.log ?? console.log;
   const logError = options.logError ?? console.error;
+  const store = options.store ?? null;
+  const geolocator = options.geolocator ?? null;
   let buffer = Buffer.alloc(0);
   let imei = null;
+
+  function saveFromWifi(w, type) {
+    if (!store || !imei || !geolocator) return;
+    const deviceImei = imei;
+    geolocator
+      .locate(w)
+      .then((r) => {
+        if (r.error) {
+          log(`[GPS-TOPIN] ${id} | imei=${deviceImei} | sin ubicación aproximada (${r.provider}: ${r.error})`);
+          return;
+        }
+        const source = r.usedWifi ? "wifi" : "lbs";
+        store.addPosition(deviceImei, {
+          ts: Number.isNaN(w.timestampMs) ? Date.now() : w.timestampMs,
+          lat: r.lat,
+          lon: r.lon,
+          accuracyM: r.accuracyM,
+          source,
+          provider: r.provider,
+          stored: type === 0x17 || type === 0x19,
+          wifiCount: w.wifi.length,
+          cellCount: w.cells.length,
+        });
+        log(
+          `[GPS-TOPIN] ${id} | imei=${deviceImei} | aprox por ${source === "wifi" ? "WiFi" : "antenas"} | lat=${r.lat.toFixed(6)} lon=${r.lon.toFixed(6)} | ±${r.accuracyM}m | ${r.provider}${r.cached ? " (caché)" : ""} | mapa=https://maps.google.com/?q=${r.lat.toFixed(6)},${r.lon.toFixed(6)}`,
+        );
+      })
+      .catch((e) => logError(`[GPS-TOPIN] ${id} | error de geolocalización:`, e.message));
+  }
+
+  function saveGps(g, type, valid) {
+    if (!store || !imei || g.error) return;
+    if (!valid && g.lat === 0 && g.lon === 0) return;
+    store.addPosition(imei, {
+      ts: g.timestampMs,
+      lat: g.lat,
+      lon: g.lon,
+      source: "gps",
+      valid,
+      speedKmh: g.speedKmh,
+      courseDeg: g.courseDeg,
+      satellites: g.satellites,
+      altitudeM: g.altitudeM,
+      stored: type === 0x11 || type === 0x09,
+      alarms: g.alarms?.length ? g.alarms : undefined,
+    });
+  }
 
   function send(out, label) {
     try {
@@ -330,20 +398,29 @@ export function createTopinSession(socket, id, options = {}) {
       const login = parseLogin(f.content);
       imei = login.imei;
       log(`[TOPIN] ${id} | imei=${imei} | msg=0x01 login${login.extraHex ? ` | extra=${login.extraHex}` : ""}`);
+      if (store) {
+        store.setConnected(imei, id, true, id);
+        store.countMessage(imei, "login");
+      }
       send(buildTopinResponse(f.length, 0x01, Buffer.from([0x01])), "0x01 login aceptado");
       sendTime(0x30);
       return;
     }
 
+    if (store && imei) store.countMessage(imei, hex2(f.type));
+
     if (f.type === 0x10 || f.type === 0x11) {
       const g = parseGps(f.content);
       log(`[GPS-TOPIN] ${id} | imei=${imei ?? "?"} | ${f.type === 0x11 ? "guardado | " : ""}${describeGps(g)}`);
+      saveGps(g, f.type, g.fix !== false);
       send(buildTopinResponse(f.length, f.type, f.content.subarray(0, 6)), `${hex2(f.type)} confirmación`);
       return;
     }
 
     if (f.type === 0x08 || f.type === 0x09) {
-      log(`[GPS-TOPIN] ${id} | imei=${imei ?? "?"} | ${f.type === 0x09 ? "guardado | " : ""}${describeGps(parseGps2(f.content))}`);
+      const g = parseGps2(f.content);
+      log(`[GPS-TOPIN] ${id} | imei=${imei ?? "?"} | ${f.type === 0x09 ? "guardado | " : ""}${describeGps(g)}`);
+      saveGps(g, f.type, f.type === 0x08);
       return; // Traccar no responde a este tipo
     }
 
@@ -351,6 +428,8 @@ export function createTopinSession(socket, id, options = {}) {
       const w = parseWifiLbs(f.type, f.length, f.content);
       log(`${base} | ${describeWifiLbs(w)}`);
       send(buildTopinResponse(f.length, f.type, f.content.subarray(0, 6)), `${hex2(f.type)} confirmación`);
+      if (!w.error) saveFromWifi(w, f.type);
+      if (store && imei && w.alarms?.length) store.updateDevice(imei, { lastAlarms: w.alarms, lastAlarmAt: Date.now() });
       return;
     }
 
@@ -360,6 +439,17 @@ export function createTopinSession(socket, id, options = {}) {
       if (s.rssi != null) parts.push(`señal=${s.rssi}`);
       if (s.charging != null) parts.push(s.charging ? "cargando" : "sin cargar");
       log(`${base} | ${parts.join(" | ")} | contenido=${f.content.toString("hex")}`);
+      if (store && imei) {
+        store.updateDevice(imei, {
+          battery: s.battery,
+          firmwareVersion: s.firmware,
+          timezone: s.timezone,
+          statusInterval: s.intervalRaw,
+          ...(s.rssi != null ? { signal: s.rssi } : {}),
+          ...(s.charging != null ? { charging: s.charging } : {}),
+          statusAt: Date.now(),
+        });
+      }
       send(buildTopinResponse(f.length, 0x13, f.content), "0x13 confirmación");
       return;
     }
@@ -368,6 +458,31 @@ export function createTopinSession(socket, id, options = {}) {
       log(base);
       sendTime(0x30);
       return;
+    }
+
+    if (f.type === 0xfc) {
+      const fw = parseFirmware(f.content);
+      log(`${base} | ${fw.raw}`);
+      if (store && imei) store.updateDevice(imei, { firmware: fw.firmware, model: fw.model });
+      return;
+    }
+
+    if (f.type === 0xb3) {
+      const iccid = asciiText(f.content);
+      log(`${base} | …${iccid.slice(-4)}`);
+      if (store && imei) store.updateDevice(imei, { iccid });
+      return;
+    }
+
+    if (f.type === 0x98 && f.content.length >= 2) {
+      const seconds = f.content.readUInt16BE(0);
+      log(`${base} | ${seconds} s`);
+      if (store && imei) store.updateDevice(imei, { intervalSec: seconds, intervalAt: Date.now() });
+      return;
+    }
+
+    if ((f.type === 0x94 || f.type === 0x99) && store && imei) {
+      store.updateDevice(imei, { lastAlarms: [f.type === 0x99 ? "SOS" : "vibración"], lastAlarmAt: Date.now() });
     }
 
     // 0x94 vibración, 0x99 SOS y demás: solo registrar (Traccar no responde a estos).
@@ -392,6 +507,9 @@ export function createTopinSession(socket, id, options = {}) {
           logError(`[TOPIN] ${id} | error procesando trama:`, e.message, frame.toString("hex"));
         }
       }
+    },
+    onClose() {
+      if (store && imei) store.setConnected(imei, id, false);
     },
   };
 }

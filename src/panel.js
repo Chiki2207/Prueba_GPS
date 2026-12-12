@@ -1,0 +1,77 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express from "express";
+
+const PANEL_HTML = path.join(path.dirname(fileURLToPath(import.meta.url)), "public", "panel.html");
+
+function safeEqual(a, b) {
+  const ha = crypto.createHash("sha256").update(String(a)).digest();
+  const hb = crypto.createHash("sha256").update(String(b)).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+/**
+ * Protección con usuario y contraseña (HTTP Basic). Se configuran en .env:
+ *   GPS_PANEL_USER=...
+ *   GPS_PANEL_PASS=...
+ * Sin esas variables el panel queda apagado (503). Tras 10 intentos fallidos desde una IP,
+ * se bloquea 15 minutos.
+ */
+export function createPanelAuth({ getCredentials = () => ({ user: process.env.GPS_PANEL_USER, pass: process.env.GPS_PANEL_PASS }) } = {}) {
+  const failures = new Map(); // ip -> { count, until }
+  return (req, res, next) => {
+    const { user, pass } = getCredentials();
+    if (!user || !pass) {
+      return res.status(503).type("text/plain; charset=utf-8").send("Panel GPS desactivado: falta configurar GPS_PANEL_USER y GPS_PANEL_PASS en .env");
+    }
+    const ip = req.ip ?? req.socket.remoteAddress ?? "?";
+    const f = failures.get(ip);
+    if (f?.until && f.until > Date.now()) {
+      return res.status(429).type("text/plain; charset=utf-8").send("Demasiados intentos. Espera unos minutos.");
+    }
+    const [scheme, encoded] = (req.headers.authorization ?? "").split(" ");
+    if (scheme === "Basic" && encoded) {
+      const decoded = Buffer.from(encoded, "base64").toString("utf8");
+      const sep = decoded.indexOf(":");
+      const u = decoded.slice(0, sep);
+      const p = decoded.slice(sep + 1);
+      if (sep > 0 && safeEqual(u, user) && safeEqual(p, pass)) {
+        failures.delete(ip);
+        return next();
+      }
+      const count = (f?.count ?? 0) + 1;
+      failures.set(ip, { count, until: count >= 10 ? Date.now() + 15 * 60_000 : 0 });
+    }
+    res.set("WWW-Authenticate", 'Basic realm="Panel GPS", charset="UTF-8"');
+    return res.status(401).type("text/plain; charset=utf-8").send("Usuario y contraseña requeridos");
+  };
+}
+
+/** Rutas del panel: /panel (página) y /api/gps/* (datos). */
+export function createPanelRouter({ store, geolocatorName = "?", auth = createPanelAuth() }) {
+  const router = express.Router();
+  router.use(["/panel", "/api/gps"], auth);
+
+  router.get("/panel", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.sendFile(PANEL_HTML);
+  });
+
+  router.get("/api/gps/devices", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, now: Date.now(), geolocation: geolocatorName, devices: store.listDevices() });
+  });
+
+  router.get("/api/gps/devices/:imei/track", (req, res) => {
+    const hours = Math.min(Math.max(Number(req.query.hours) || 24, 0.25), 24 * 30);
+    const since = Date.now() - hours * 3600_000;
+    const includeApprox = req.query.approx !== "0";
+    let track = store.getTrack(req.params.imei, since);
+    if (!includeApprox) track = track.filter((p) => p.source === "gps");
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, imei: req.params.imei, hours, count: track.length, positions: track });
+  });
+
+  return router;
+}

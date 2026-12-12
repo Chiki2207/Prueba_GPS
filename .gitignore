@@ -2,3 +2,5 @@ node_modules/
 .env
 *.log
 .DS_Store
+# Estado y recorridos de los GPS (ubicaciones reales: nunca a git)
+data/

@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Panel GPS · Pruebas</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    /* Colores y forma de marcador tomados de la app (constants/theme.js y ExploreMapScreen). */
+    :root {
+      --primary: #00bfff;
+      --secondary: #ff4d00;
+      --dark: #292d32;
+      --accent: #ff0026;
+      --white: #ffffff;
+      --success: #4caf50;
+      --gray: #f3f5f6;
+      --light-gray: #f8f9fa;
+      --dark-gray: #6c757d;
+      --warning: #f5a623;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; font-family: "Poppins", system-ui, sans-serif; color: var(--dark); background: var(--light-gray); }
+    header {
+      height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px;
+      background: var(--white); border-bottom: 1px solid #e6e9eb;
+    }
+    header .logo { width: 32px; height: 32px; border-radius: 16px; background: var(--primary); display: grid; place-items: center; }
+    header h1 { font-size: 17px; font-weight: 600; margin: 0; }
+    header .sub { font-size: 12px; color: var(--dark-gray); margin-left: auto; text-align: right; }
+    main { display: grid; grid-template-columns: 360px 1fr; height: calc(100% - 56px); }
+    aside { overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    #map { height: 100%; width: 100%; }
+    .card { background: var(--white); border-radius: 14px; padding: 14px; box-shadow: 0 1px 3px rgba(41, 45, 50, 0.08); }
+    .card h2 { font-size: 13px; font-weight: 600; color: var(--dark-gray); text-transform: uppercase; letter-spacing: 0.04em; margin: 0 0 10px; }
+    select, button { font-family: inherit; font-size: 14px; }
+    select { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid #dfe3e6; background: var(--white); }
+    .device-title { font-size: 18px; font-weight: 600; margin: 0; }
+    .muted { color: var(--dark-gray); font-size: 12.5px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 500; }
+    .badge.on { background: #e8f6e9; color: #2e7d32; }
+    .badge.off { background: var(--gray); color: var(--dark-gray); }
+    .badge .dot { width: 8px; height: 8px; border-radius: 4px; background: currentColor; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .stat { background: var(--light-gray); border-radius: 10px; padding: 9px 10px; }
+    .stat .label { font-size: 11.5px; color: var(--dark-gray); }
+    .stat .value { font-size: 16px; font-weight: 600; margin-top: 2px; }
+    .battery { height: 8px; border-radius: 4px; background: #e6e9eb; overflow: hidden; margin-top: 6px; }
+    .battery > div { height: 100%; border-radius: 4px; }
+    .source { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+    .source .sw { width: 10px; height: 10px; border-radius: 5px; }
+    .row { display: flex; justify-content: space-between; gap: 8px; font-size: 13.5px; padding: 5px 0; border-bottom: 1px dashed #eceff1; }
+    .row:last-child { border-bottom: 0; }
+    .row span:first-child { color: var(--dark-gray); }
+    .segmented { display: flex; gap: 6px; flex-wrap: wrap; }
+    .segmented button { flex: 1; padding: 7px 0; border-radius: 10px; border: 1px solid #dfe3e6; background: var(--white); cursor: pointer; }
+    .segmented button.active { background: var(--primary); color: var(--white); border-color: var(--primary); font-weight: 600; }
+    label.check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin-top: 10px; cursor: pointer; }
+    a.btn { display: block; text-align: center; margin-top: 10px; padding: 9px; border-radius: 10px; background: var(--dark); color: var(--white); text-decoration: none; font-weight: 500; font-size: 14px; }
+    .points { list-style: none; margin: 0; padding: 0; }
+    .points li { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px dashed #eceff1; font-size: 13px; cursor: pointer; }
+    .points li:last-child { border-bottom: 0; }
+    .points li .sw { width: 10px; height: 10px; border-radius: 5px; flex: none; }
+    .empty { text-align: center; color: var(--dark-gray); font-size: 13.5px; padding: 8px 0; }
+    .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--dark-gray); }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .legend i { width: 10px; height: 10px; border-radius: 5px; display: inline-block; }
+
+    /* Marcador estilo app: círculo de 40 px con borde blanco y "colita" girada 45°. */
+    .pet-marker { display: flex; flex-direction: column; align-items: center; }
+    .pet-marker .circle {
+      width: 40px; height: 40px; border-radius: 20px; border: 2px solid var(--white);
+      display: grid; place-items: center; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+    }
+    .pet-marker .tail {
+      width: 12px; height: 12px; margin-top: -6px; transform: rotate(45deg);
+      border-right: 2px solid var(--white); border-bottom: 2px solid var(--white);
+    }
+    .leaflet-popup-content { font-family: "Poppins", system-ui, sans-serif; font-size: 13px; }
+
+    @media (max-width: 820px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 55vh auto; height: auto; }
+      #map { height: 55vh; }
+      aside { order: 2; overflow: visible; }
+      header .sub { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M8.35 3c1.18-.17 2.43 1.12 2.79 2.9.36 1.77-.29 3.35-1.47 3.53-1.17.18-2.43-1.11-2.8-2.89-.37-1.77.3-3.35 1.48-3.54m7.15 0c1.19.19 1.85 1.77 1.5 3.54-.38 1.78-1.63 3.07-2.81 2.89-1.19-.18-1.84-1.76-1.47-3.53.36-1.78 1.61-3.07 2.78-2.9M3 7.6c1.14-.49 2.69.4 3.5 1.95.76 1.58.5 3.24-.63 3.73-1.13.49-2.67-.39-3.46-1.96C1.62 9.75 1.9 8.08 3 7.6m18 0c1.1.48 1.38 2.15.59 3.72-.79 1.57-2.33 2.45-3.46 1.96-1.13-.49-1.39-2.15-.63-3.73C18.31 8 19.86 7.11 21 7.6m-1.67 10.78c.04.94-.68 1.98-1.54 2.37-1.79.82-3.91-.88-5.9-.88-1.99 0-4.13 1.77-5.89.88-1-.49-1.69-1.79-1.56-2.87.18-1.49 1.97-2.29 3.03-3.38 1.41-1.41 2.41-4.06 4.42-4.06 2 0 3.06 2.61 4.41 4.06 1.11 1.22 2.96 2.25 3.03 3.88z"/></svg>
+    </div>
+    <h1>Panel GPS · pruebas</h1>
+    <div class="sub" id="updated">Cargando…</div>
+  </header>
+  <main>
+    <aside>
+      <div class="card">
+        <h2>Dispositivo</h2>
+        <select id="deviceSelect"></select>
+        <div id="deviceHeader" style="margin-top:12px"></div>
+      </div>
+      <div class="card" id="statusCard"><h2>Estado</h2><div class="empty">Sin datos todavía</div></div>
+      <div class="card" id="locationCard"><h2>Última ubicación</h2><div class="empty">Sin ubicaciones todavía</div></div>
+      <div class="card">
+        <h2>Recorrido</h2>
+        <div class="segmented" id="ranges">
+          <button data-h="1">1 h</button><button data-h="6">6 h</button><button data-h="24" class="active">24 h</button><button data-h="168">7 días</button>
+        </div>
+        <label class="check"><input type="checkbox" id="approx" checked /> Incluir ubicaciones aproximadas (WiFi y antenas)</label>
+        <label class="check"><input type="checkbox" id="follow" checked /> Seguir la última ubicación</label>
+        <div class="legend" style="margin-top:10px">
+          <span><i style="background:var(--primary)"></i>GPS</span>
+          <span><i style="background:var(--secondary)"></i>WiFi (aprox.)</span>
+          <span><i style="background:var(--dark-gray)"></i>Antenas (aprox.)</span>
+        </div>
+      </div>
+      <div class="card"><h2>Últimos puntos</h2><ul class="points" id="points"><li class="empty">Sin puntos</li></ul></div>
+      <div class="card" id="techCard"><h2>Datos del equipo</h2><div class="empty">—</div></div>
+    </aside>
+    <div id="map"></div>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const TZ = "America/Bogota";
+    const COLORS = { gps: "#00BFFF", wifi: "#FF4D00", lbs: "#6C757D" };
+    const SOURCE_LABEL = { gps: "GPS (satélites)", wifi: "WiFi (aproximada)", lbs: "Antenas (aproximada)" };
+    const REFRESH_MS = 15000;
+
+    const state = { devices: [], imei: null, hours: 24, approx: true, follow: true, track: [], fitPending: true };
+
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+    const fmtTime = (ms) => (ms ? new Date(ms).toLocaleString("es-CO", { timeZone: TZ, dateStyle: "short", timeStyle: "medium" }) : "—");
+    const fmtClock = (ms) => new Date(ms).toLocaleTimeString("es-CO", { timeZone: TZ });
+    function ago(ms) {
+      if (!ms) return "—";
+      const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+      if (s < 60) return `hace ${s} s`;
+      if (s < 3600) return `hace ${Math.round(s / 60)} min`;
+      if (s < 172800) return `hace ${(s / 3600).toFixed(1)} h`;
+      return `hace ${Math.round(s / 86400)} días`;
+    }
+    const shortId = (imei) => `···${String(imei).slice(8, 14) || String(imei).slice(-6)}`;
+    const deviceName = (d) => `${d.model ? `Topin ${d.model}` : "GPS"} · ${shortId(d.imei)}`;
+
+    // Mapa: estilo claro (CARTO Voyager) o satélite (Esri), sin claves.
+    const map = L.map("map", { zoomControl: true }).setView([4.65, -74.1], 12);
+    const base = {
+      Mapa: L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
+        maxZoom: 20, subdomains: "abcd", attribution: "&copy; OpenStreetMap &copy; CARTO",
+      }),
+      Satélite: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
+        maxZoom: 19, attribution: "Imágenes &copy; Esri",
+      }),
+    };
+    base.Mapa.addTo(map);
+    L.control.layers(base, null, { position: "topright" }).addTo(map);
+    const trackLayer = L.layerGroup().addTo(map);
+    const lastLayer = L.layerGroup().addTo(map);
+
+    const PAW = '<svg width="22" height="22" viewBox="0 0 24 24" fill="#fff"><path d="M8.35 3c1.18-.17 2.43 1.12 2.79 2.9.36 1.77-.29 3.35-1.47 3.53-1.17.18-2.43-1.11-2.8-2.89-.37-1.77.3-3.35 1.48-3.54m7.15 0c1.19.19 1.85 1.77 1.5 3.54-.38 1.78-1.63 3.07-2.81 2.89-1.19-.18-1.84-1.76-1.47-3.53.36-1.78 1.61-3.07 2.78-2.9M3 7.6c1.14-.49 2.69.4 3.5 1.95.76 1.58.5 3.24-.63 3.73-1.13.49-2.67-.39-3.46-1.96C1.62 9.75 1.9 8.08 3 7.6m18 0c1.1.48 1.38 2.15.59 3.72-.79 1.57-2.33 2.45-3.46 1.96-1.13-.49-1.39-2.15-.63-3.73C18.31 8 19.86 7.11 21 7.6m-1.67 10.78c.04.94-.68 1.98-1.54 2.37-1.79.82-3.91-.88-5.9-.88-1.99 0-4.13 1.77-5.89.88-1-.49-1.69-1.79-1.56-2.87.18-1.49 1.97-2.29 3.03-3.38 1.41-1.41 2.41-4.06 4.42-4.06 2 0 3.06 2.61 4.41 4.06 1.11 1.22 2.96 2.25 3.03 3.88z"/></svg>';
+    function petIcon(color) {
+      return L.divIcon({
+        className: "",
+        html: `<div class="pet-marker"><div class="circle" style="background:${color}">${PAW}</div><div class="tail" style="background:${color}"></div></div>`,
+        iconSize: [40, 48],
+        iconAnchor: [20, 48],
+        popupAnchor: [0, -44],
+      });
+    }
+
+    function popupHtml(p) {
+      const lines = [
+        `<b>${esc(SOURCE_LABEL[p.source] ?? p.source)}</b>`,
+        `Hora: ${esc(fmtTime(p.ts))}`,
+        p.accuracyM ? `Precisión: ±${esc(p.accuracyM)} m` : "",
+        p.speedKmh != null ? `Velocidad: ${esc(p.speedKmh)} km/h` : "",
+        p.satellites != null ? `Satélites: ${esc(p.satellites)}` : "",
+        p.stored ? "Guardado sin señal y enviado después" : "",
+        `<a href="https://maps.google.com/?q=${p.lat},${p.lon}" target="_blank" rel="noopener">Abrir en Google Maps</a>`,
+      ];
+      return lines.filter(Boolean).join("<br>");
+    }
+
+    async function getJson(url) {
+      const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    function renderDeviceSelect() {
+      const sel = document.getElementById("deviceSelect");
+      if (!state.devices.length) {
+        sel.innerHTML = '<option>Ningún GPS se ha conectado todavía</option>';
+        sel.disabled = true;
+        return;
+      }
+      sel.disabled = false;
+      sel.innerHTML = state.devices.map((d) => `<option value="${esc(d.imei)}"${d.imei === state.imei ? " selected" : ""}>${esc(deviceName(d))}</option>`).join("");
+    }
+
+    function batteryColor(b) {
+      if (b == null) return "#ccc";
+      if (b <= 20) return "var(--accent)";
+      if (b <= 50) return "var(--warning)";
+      return "var(--success)";
+    }
+
+    function renderDevice(d) {
+      const online = d.connected;
+      document.getElementById("deviceHeader").innerHTML = `
+        <p class="device-title">${esc(deviceName(d))}</p>
+        <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="badge ${online ? "on" : "off"}"><span class="dot"></span>${online ? "En línea" : "Desconectado"}</span>
+          <span class="muted">Último mensaje ${esc(ago(d.lastSeenAt))}</span>
+        </div>`;
+
+      const interval = d.intervalSec ? (d.intervalSec >= 60 ? `${Math.round(d.intervalSec / 60)} min` : `${d.intervalSec} s`) : d.statusInterval != null ? `${d.statusInterval} min (según estado)` : "—";
+      document.getElementById("statusCard").innerHTML = `
+        <h2>Estado</h2>
+        <div class="grid">
+          <div class="stat">
+            <div class="label">Batería</div>
+            <div class="value">${d.battery != null ? `${esc(d.battery)}%` : "—"}${d.charging ? " ⚡" : ""}</div>
+            <div class="battery"><div style="width:${Math.min(100, d.battery ?? 0)}%;background:${batteryColor(d.battery)}"></div></div>
+          </div>
+          <div class="stat"><div class="label">Carga</div><div class="value">${d.charging == null ? "—" : d.charging ? "Cargando" : "Sin cargar"}</div></div>
+          <div class="stat"><div class="label">Señal celular</div><div class="value">${d.signal != null ? esc(d.signal) : "—"}</div></div>
+          <div class="stat"><div class="label">Reporta cada</div><div class="value">${esc(interval)}</div></div>
+        </div>
+        ${d.lastAlarms?.length ? `<div class="row" style="margin-top:8px"><span>Última alarma</span><span style="color:var(--accent);font-weight:600">${esc(d.lastAlarms.join(", "))} · ${esc(ago(d.lastAlarmAt))}</span></div>` : ""}`;
+
+      const p = d.lastPosition;
+      document.getElementById("locationCard").innerHTML = p
+        ? `<h2>Última ubicación</h2>
+          <div class="source"><span class="sw" style="background:${COLORS[p.source] ?? "#999"}"></span>${esc(SOURCE_LABEL[p.source] ?? p.source)}</div>
+          <div class="row"><span>Hora del punto</span><span>${esc(fmtTime(p.ts))}</span></div>
+          <div class="row"><span>Hace</span><span>${esc(ago(p.ts))}</span></div>
+          ${p.accuracyM ? `<div class="row"><span>Precisión</span><span>±${esc(p.accuracyM)} m</span></div>` : ""}
+          ${p.speedKmh != null ? `<div class="row"><span>Velocidad</span><span>${esc(p.speedKmh)} km/h</span></div>` : ""}
+          ${p.satellites != null ? `<div class="row"><span>Satélites</span><span>${esc(p.satellites)}</span></div>` : ""}
+          <div class="row"><span>Coordenadas</span><span>${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}</span></div>
+          ${d.lastGpsPosition && d.lastGpsPosition !== p && p.source !== "gps" ? `<div class="row"><span>Último GPS exacto</span><span>${esc(ago(d.lastGpsPosition.ts))}</span></div>` : ""}
+          <a class="btn" href="https://maps.google.com/?q=${p.lat},${p.lon}" target="_blank" rel="noopener">Abrir en Google Maps</a>`
+        : `<h2>Última ubicación</h2><div class="empty">Sin ubicaciones todavía. Bajo techo llegan por WiFi/antenas; a cielo abierto, por GPS.</div>`;
+
+      const counts = Object.entries(d.counts ?? {}).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ");
+      document.getElementById("techCard").innerHTML = `
+        <h2>Datos del equipo</h2>
+        <div class="row"><span>IMEI</span><span>${esc(d.imei)}</span></div>
+        <div class="row"><span>Modelo</span><span>${esc(d.model ?? "—")}</span></div>
+        <div class="row"><span>Firmware</span><span>${esc(d.firmware ?? (d.firmwareVersion != null ? `v${d.firmwareVersion}` : "—"))}</span></div>
+        <div class="row"><span>SIM (ICCID)</span><span>${esc(d.iccid ?? "—")}</span></div>
+        <div class="row"><span>Zona horaria</span><span>${d.timezone != null ? `UTC${d.timezone >= 0 ? "+" : ""}${esc(d.timezone)}` : "—"}</span></div>
+        <div class="row"><span>Primera conexión</span><span>${esc(fmtTime(d.firstSeenAt))}</span></div>
+        <div class="row"><span>Última conexión</span><span>${esc(fmtTime(d.lastConnectedAt))}</span></div>
+        <div class="row"><span>Puntos guardados</span><span>${esc(d.positionsStored ?? 0)}</span></div>
+        ${counts ? `<div class="muted" style="margin-top:8px">Mensajes: ${counts}</div>` : ""}`;
+    }
+
+    function renderTrack(d) {
+      trackLayer.clearLayers();
+      lastLayer.clearLayers();
+      const pts = state.track;
+
+      // Línea punteada para todo el recorrido y línea sólida azul para los tramos GPS.
+      if (pts.length > 1) {
+        L.polyline(pts.map((p) => [p.lat, p.lon]), { color: "#9aa4ab", weight: 2, dashArray: "6 6", opacity: 0.8 }).addTo(trackLayer);
+      }
+      const gps = pts.filter((p) => p.source === "gps" && p.valid !== false);
+      if (gps.length > 1) {
+        L.polyline(gps.map((p) => [p.lat, p.lon]), { color: COLORS.gps, weight: 4, opacity: 0.9 }).addTo(trackLayer);
+      }
+      for (const p of pts) {
+        L.circleMarker([p.lat, p.lon], {
+          radius: p.source === "gps" ? 4 : 5,
+          color: "#fff",
+          weight: 1.5,
+          fillColor: COLORS[p.source] ?? "#999",
+          fillOpacity: 0.95,
+        }).bindPopup(popupHtml(p)).addTo(trackLayer);
+      }
+
+      const last = d?.lastPosition && (!state.approx && d.lastPosition.source !== "gps" ? d.lastGpsPosition : d.lastPosition);
+      if (last) {
+        if (last.accuracyM && last.source !== "gps") {
+          L.circle([last.lat, last.lon], { radius: last.accuracyM, color: COLORS[last.source], weight: 1, fillOpacity: 0.08 }).addTo(lastLayer);
+        }
+        L.marker([last.lat, last.lon], { icon: petIcon(COLORS[last.source] ?? COLORS.gps), zIndexOffset: 1000 })
+          .bindPopup(`<b>${esc(deviceName(d))}</b><br>${popupHtml(last)}`)
+          .addTo(lastLayer);
+      }
+
+      if (state.fitPending && (pts.length || last)) {
+        const bounds = L.latLngBounds(pts.map((p) => [p.lat, p.lon]));
+        if (last) bounds.extend([last.lat, last.lon]);
+        if (bounds.isValid()) map.fitBounds(bounds.pad(0.2), { maxZoom: 17 });
+        state.fitPending = false;
+      } else if (state.follow && last) {
+        map.panTo([last.lat, last.lon]);
+      }
+
+      const list = document.getElementById("points");
+      const recent = pts.slice(-12).reverse();
+      list.innerHTML = recent.length
+        ? recent.map((p, i) => `<li data-i="${i}"><span class="sw" style="background:${COLORS[p.source] ?? "#999"}"></span><span style="flex:1">${esc(fmtTime(p.ts))}</span><span class="muted">${p.source === "gps" ? `${esc(p.speedKmh ?? 0)} km/h` : `±${esc(p.accuracyM ?? "?")} m`}</span></li>`).join("")
+        : '<li class="empty">Sin puntos en este periodo</li>';
+      list.querySelectorAll("li[data-i]").forEach((li) => {
+        li.addEventListener("click", () => {
+          const p = recent[Number(li.dataset.i)];
+          map.setView([p.lat, p.lon], Math.max(map.getZoom(), 16));
+          L.popup().setLatLng([p.lat, p.lon]).setContent(popupHtml(p)).openOn(map);
+        });
+      });
+    }
+
+    async function refresh() {
+      try {
+        const data = await getJson("/api/gps/devices");
+        state.devices = data.devices;
+        if (!state.imei && state.devices.length) state.imei = state.devices[0].imei;
+        renderDeviceSelect();
+        const d = state.devices.find((x) => x.imei === state.imei);
+        if (d) {
+          const t = await getJson(`/api/gps/devices/${encodeURIComponent(d.imei)}/track?hours=${state.hours}&approx=${state.approx ? 1 : 0}`);
+          state.track = t.positions;
+          renderDevice(d);
+          renderTrack(d);
+        }
+        document.getElementById("updated").innerHTML = `Actualizado ${esc(fmtClock(Date.now()))}<br>Ubicación aprox.: ${esc(data.geolocation)}`;
+      } catch (e) {
+        document.getElementById("updated").textContent = `Error al actualizar: ${e.message}`;
+      }
+    }
+
+    document.getElementById("deviceSelect").addEventListener("change", (e) => {
+      state.imei = e.target.value;
+      state.fitPending = true;
+      refresh();
+    });
+    document.querySelectorAll("#ranges button").forEach((b) =>
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#ranges button").forEach((x) => x.classList.toggle("active", x === b));
+        state.hours = Number(b.dataset.h);
+        state.fitPending = true;
+        refresh();
+      }),
+    );
+    document.getElementById("approx").addEventListener("change", (e) => {
+      state.approx = e.target.checked;
+      state.fitPending = true;
+      refresh();
+    });
+    document.getElementById("follow").addEventListener("change", (e) => (state.follow = e.target.checked));
+
+    refresh();
+    setInterval(refresh, REFRESH_MS);
+  </script>
+</body>
+</html>
