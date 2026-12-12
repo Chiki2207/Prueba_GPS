@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { EventEmitter } from "node:events";
 import { batteryAlerts, estimateBattery, learnDrain, pushSample } from "./battery.js";
+import { bestPosition } from "./precision.js";
 
 const DAY_MS = 86_400_000;
 const MAX_ALERTS = 50;
@@ -21,6 +23,14 @@ export class GpsStore {
     this.positions = new Map();
     this.connections = new Map(); // imei -> Set de conexiones TCP abiertas
     this.saveTimer = null;
+    // Avisa cada cambio (el panel lo usa para actualizarse al instante).
+    this.events = new EventEmitter();
+    this.events.setMaxListeners(100);
+  }
+
+  #changed(imei) {
+    this.#scheduleSave();
+    this.events.emit("change", imei);
   }
 
   get devicesFile() {
@@ -105,7 +115,7 @@ export class GpsStore {
   updateDevice(imei, patch = {}) {
     const d = this.#device(imei);
     Object.assign(d, patch, { lastSeenAt: Date.now() });
-    this.#scheduleSave();
+    this.#changed(imei);
     return d;
   }
 
@@ -115,7 +125,7 @@ export class GpsStore {
     if (!d) return null;
     if (name) d.petName = name;
     else delete d.petName;
-    this.#scheduleSave();
+    this.#changed(imei);
     return d;
   }
 
@@ -123,7 +133,7 @@ export class GpsStore {
     const d = this.#device(imei);
     d.counts[type] = (d.counts[type] ?? 0) + 1;
     d.lastSeenAt = Date.now();
-    this.#scheduleSave();
+    this.#changed(imei);
   }
 
   setConnected(imei, connectionId, connected, remote) {
@@ -142,7 +152,7 @@ export class GpsStore {
     } else {
       d.lastDisconnectedAt = Date.now();
     }
-    this.#scheduleSave();
+    this.#changed(imei);
   }
 
   /**
@@ -162,7 +172,7 @@ export class GpsStore {
     if (p.source === "gps" && p.valid !== false && (!d.lastGpsPosition || p.ts >= d.lastGpsPosition.ts)) {
       d.lastGpsPosition = p;
     }
-    this.#scheduleSave();
+    this.#changed(imei);
     return p;
   }
 
@@ -172,7 +182,7 @@ export class GpsStore {
     const a = { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, ts: Date.now(), ...alert };
     d.alerts = [...(d.alerts ?? []), a].slice(-MAX_ALERTS);
     console.log(`[ALERTA] imei=${imei} | ${a.level} | ${a.text}`);
-    this.#scheduleSave();
+    this.#changed(imei);
     return a;
   }
 
@@ -192,7 +202,7 @@ export class GpsStore {
     d.batteryHistory = pushSample(history, sample);
     d.batteryMemo = memo;
     if (!sample.charging) d.batteryProfile = learnDrain(d.batteryProfile, d.batteryHistory, d.intervalSec);
-    this.#scheduleSave();
+    this.#changed(imei);
     return alerts.map((a) => this.addAlert(imei, a));
   }
 
@@ -216,6 +226,7 @@ export class GpsStore {
         // Las MAC de las redes no salen del servidor; solo cuántas vio y cuándo.
         lastWifiScan: lastWifiScan ? { ts: lastWifiScan.ts, wifiCount: lastWifiScan.wifi?.length ?? 0 } : undefined,
         positionsStored: this.positions.get(d.imei)?.length ?? 0,
+        bestPosition: bestPosition(d, (this.positions.get(d.imei) ?? []).slice(-40)),
         batteryEstimate: estimateBattery(batteryHistory, { intervalSec: d.intervalSec, profile: batteryProfile }),
         batteryProfile,
         alerts: (alerts ?? []).slice(-20),

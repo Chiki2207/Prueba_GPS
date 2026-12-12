@@ -322,6 +322,23 @@ export function parseFirmware(content) {
   return { firmware, model: firmware.split(".")[0] || undefined, raw: text };
 }
 
+// Conexiones abiertas por IMEI. Cerrar una hace que el GPS se reconecte en segundos y, al
+// volver a entrar, siempre manda su estado (batería): así se pide la batería "ya".
+const openSockets = new Map();
+const closedOnPurpose = new WeakSet();
+
+/** Cierra las conexiones de ese GPS para que se reconecte y mande el estado. Devuelve cuántas cerró. */
+export function reconnectTopin(imei) {
+  const set = openSockets.get(imei);
+  if (!set?.size) return 0;
+  const sockets = [...set];
+  for (const socket of sockets) {
+    closedOnPurpose.add(socket);
+    socket.destroy();
+  }
+  return sockets.length;
+}
+
 /**
  * Atiende una conexión TCP Topin: junta paquetes, corta tramas, responde lo que el equipo
  * espera (login, hora, confirmaciones) y escribe todo en el log.
@@ -441,6 +458,8 @@ export function createTopinSession(socket, id, options = {}) {
     if (f.type === 0x01) {
       const login = parseLogin(f.content);
       imei = login.imei;
+      if (!openSockets.has(imei)) openSockets.set(imei, new Set());
+      openSockets.get(imei).add(socket);
       log(`[TOPIN] ${id} | imei=${imei} | msg=0x01 login${login.extraHex ? ` | extra=${login.extraHex}` : ""}`);
       if (store) {
         store.setConnected(imei, id, true, id);
@@ -560,10 +579,12 @@ export function createTopinSession(socket, id, options = {}) {
       }
     },
     onClose() {
+      if (imei) openSockets.get(imei)?.delete(socket);
       if (!store || !imei) return;
       store.setConnected(imei, id, false);
       const d = store.devices.get(imei);
-      if (d && !d.connected && !d.charging && d.battery != null && d.battery <= 10) {
+      // Si la cerramos nosotros para pedir la batería, no es que se haya apagado.
+      if (d && !d.connected && !closedOnPurpose.has(socket) && !d.charging && d.battery != null && d.battery <= 10) {
         store.addAlert(imei, {
           type: "offline_low",
           level: "critical",

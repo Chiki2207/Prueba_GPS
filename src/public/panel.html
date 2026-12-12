@@ -30,6 +30,7 @@
     header .right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
     .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 500; background: var(--soft); color: var(--muted); white-space: nowrap; }
     .chip.live { color: #2e7d32; background: #e9f7ea; }
+    .chip .dot { width: 8px; height: 8px; border-radius: 4px; background: currentColor; }
     .chip.live .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--success); animation: live 1.8s infinite; }
     .chip.warn { color: #9a5b00; background: #fff1dc; }
     .chip.err { color: #c4001d; background: #ffe3e7; }
@@ -71,6 +72,10 @@
     .card-title { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; margin: 0 0 12px; }
     .card-title .bubble { width: 32px; height: 32px; border-radius: 10px; background: var(--primary-50); color: var(--primary-700); display: grid; place-items: center; }
     .card-title .end { margin-left: auto; }
+    .mini-btn { width: 32px; height: 32px; border-radius: 10px; border: 0; background: var(--primary-50); color: var(--primary-700); display: grid; place-items: center; cursor: pointer; }
+    .mini-btn:hover { background: var(--primary-100); }
+    .mini-btn.busy svg { animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
     .muted { color: var(--muted); font-size: 12.5px; }
     .empty { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--muted); font-size: 13.5px; padding: 14px 0; text-align: center; }
 
@@ -314,7 +319,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const TZ = "America/Bogota";
-    const REFRESH_MS = 15000;
+    const REFRESH_MS = 30000; // respaldo; lo normal es "en vivo"
     const TICK_MS = 5000;
     const HOUR = 3600000;
 
@@ -360,6 +365,7 @@
       calendar: "M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 16H5V10h14v10zm0-12H5V6h14v2z",
       link: "M3.9 12A3.1 3.1 0 0 1 7 8.9h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8v2zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z",
       chat: "M20 2H4a2 2 0 0 0-2 2v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z",
+      refresh: "M17.65 6.35A7.96 7.96 0 0 0 12 4a8 8 0 1 0 7.73 10h-2.08A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
       map: "M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5a.5.5 0 0 0 .5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5a.5.5 0 0 0-.5-.5zM15 19l-6-2.11V5l6 2.11V19z",
     };
     const ic = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${P[name]}"/></svg>`;
@@ -373,7 +379,7 @@
       place: { color: "#4CAF50", label: "Lugar", icon: "home" },
     };
     const src = (p) => SRC[p?.source] ?? { color: "#999", label: p?.source ?? "—", icon: "pin" };
-    const srcText = (p) => (p.source === "place" && p.placeName ? p.placeName : src(p).label);
+    const srcText = (p) => (p.source === "place" && p.placeName ? p.placeName : src(p).label + (p.averaged ? " · promedio" : ""));
 
     const state = { devices: [], imei: null, hours: 24, approx: true, follow: true, track: [], fitPending: true, places: [], marking: false, knownAlerts: null, batSamples: [], tab: localStorage.getItem("gpsPanel.tab") || "resumen" };
     const BASE_TITLE = document.title;
@@ -397,6 +403,10 @@
       if (h < 48) return `${Math.round(h)} h`;
       return `${num(h / 24)} días`;
     }
+    // Señal celular 0–100: 4 barras si es fuerte; van bajando si es débil.
+    const signalBars = (sig) => (sig == null ? 0 : sig >= 70 ? 4 : sig >= 50 ? 3 : sig >= 30 ? 2 : sig > 0 ? 1 : 0);
+    const SIGNAL_LABEL = ["Sin señal", "Débil", "Regular", "Buena", "Excelente"];
+    const gpsQuality = (n) => (n >= 8 ? "alta" : n >= 5 ? "media" : "baja");
     const shortId = (imei) => String(imei).slice(8, 14) || String(imei).slice(-6);
     const modelName = (d) => (d.model ? `Topin ${d.model}` : "GPS");
     const petName = (d) => d.petName || modelName(d);
@@ -505,6 +515,7 @@
         p.speedKmh != null ? `${esc(p.speedKmh)} km/h` : "",
         p.satellites != null ? `${esc(p.satellites)} satélites` : "",
         p.stored ? "Enviado después (sin señal)" : "",
+        p.averaged ? `Promedio de ${p.averaged} puntos` : "",
         `<a href="https://maps.google.com/?q=${p.lat},${p.lon}" target="_blank" rel="noopener">Google Maps</a>`,
       ].filter(Boolean).join("<br>");
     }
@@ -552,19 +563,19 @@
         <div class="name"><span>${esc(petName(d))}</span><button class="edit" id="editName" title="Ponerle nombre" aria-label="Ponerle nombre">${ic("edit", 15)}</button></div>
         <div class="sub">${d.petName ? `${esc(modelName(d))} · ` : ""}${esc(shortId(d.imei))}</div>
         ${select}
-        <div><span class="status ${d.connected ? "" : "off"}"><span class="dot"></span>${d.connected ? "En línea" : "Desconectado"}</span></div>
+        <div><span class="status ${d.connected ? "" : "off"}"><span class="dot"></span>${d.connected ? "En línea" : asking() ? "Reconectando…" : "Desconectado"}</span></div>
         <div class="seen">${ic("history", 14)}${esc(ago(d.lastSeenAt))}</div>`;
       document.getElementById("editName").addEventListener("click", editName);
       document.getElementById("deviceSelect")?.addEventListener("change", (e) => selectDevice(e.target.value));
 
       const sig = d.signal ?? null;
-      const lit = sig == null ? 0 : Math.max(1, Math.ceil(sig / 25));
+      const lit = signalBars(sig);
       const bars = `<span class="bars" aria-hidden="true">${[6, 9, 12, 15].map((h, i) => `<i class="${i < lit ? "on" : ""}" style="height:${h}px"></i>`).join("")}</span>`;
-      const p = d.lastPosition;
+      const p = d.bestPosition ?? d.lastPosition;
       const s = src(p);
       const tile = (icon, value, label) => `<div class="ht"><div class="hi">${icon}</div><div class="hv">${value}</div><div class="hl">${label}</div></div>`;
       document.getElementById("heroTiles").innerHTML = [
-        tile(bars, sig != null ? esc(sig) : "—", "Señal"),
+        tile(bars, sig != null ? SIGNAL_LABEL[lit] : "—", "Señal"),
         tile(ic("timer", 18), esc(reportInterval(d)), "Envío"),
         tile(ic(s.icon, 18), p ? esc(s.label) : "—", "Ubicación"),
         tile(ic("satellite", 18), d.lastGpsPosition?.satellites != null ? esc(d.lastGpsPosition.satellites) : "—", "Satélites"),
@@ -631,13 +642,25 @@
         ? `<div class="banner ${d.battery <= 5 ? "critical" : "warning"}">${ic("warn", 17)}${d.battery <= 5 ? "Se va a apagar" : "Ponlo a cargar"}</div>`
         : "";
       top.innerHTML = `
-        <div class="card-title"><span class="bubble">${ic("battery", 17)}</span>Batería<span class="end state ${lv.cls}">${ic(lv.icon, 14)}${lv.label}</span></div>
+        <div class="card-title"><span class="bubble">${ic("battery", 17)}</span>Batería<span class="end state ${lv.cls}">${ic(lv.icon, 14)}${lv.label}</span><button class="mini-btn${asking() ? " busy" : ""}" id="askBattery" title="Pedir batería ahora" aria-label="Pedir batería ahora">${ic("refresh", 16)}</button></div>
         ${banner}
         <div class="bat-main">
           ${batteryGlyph(d.battery, lv, d.charging)}
           <div><div class="bat-fig">${esc(d.battery)}<small>%</small></div>${nowLine ? `<div class="bat-now">${ic("trendDown", 13)}${esc(nowLine)}</div>` : ""}</div>
         </div>
         <div class="tiles">${tiles.map(tileHtml).join("")}</div>`;
+      document.getElementById("askBattery").addEventListener("click", askBattery);
+    }
+    // "Pedir batería ahora": el GPS se reconecta y al entrar manda su estado (tarda unos segundos).
+    const asking = () => Boolean(state.askedAt && Date.now() - state.askedAt < 60000);
+    async function askBattery() {
+      const d = currentDevice();
+      if (!d || asking()) return;
+      const res = await fetch(`/api/gps/devices/${encodeURIComponent(d.imei)}/refresh`, { method: "POST", credentials: "same-origin" });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok) state.askedAt = Date.now();
+      else showToast({ level: "warning", type: "ask", ts: Date.now(), text: res.status === 429 ? `Espera ${j.retryInSec ?? 60} s` : j.error ?? `Error ${res.status}` });
+      renderAll();
     }
 
     // Gráfica de las últimas 24 h (una sola serie: sin leyenda; pasa el mouse para ver cada lectura).
@@ -715,7 +738,7 @@
 
     // ---------- Ubicación ----------
     function renderLocation(d) {
-      const p = d.lastPosition;
+      const p = d.bestPosition ?? d.lastPosition;
       const card = document.getElementById("locationCard");
       if (!p) {
         card.innerHTML = `<div class="card-title"><span class="bubble">${ic("pin", 17)}</span>Ubicación</div><div class="empty">${ic("pin", 26)}Esperando ubicación</div>`;
@@ -726,7 +749,8 @@
       if (p.speedKmh != null) tiles.push(["speed", `${p.speedKmh} km/h`, "Velocidad"]);
       if (p.accuracyM) tiles.push(["precision", `±${p.accuracyM} m`, "Precisión"]);
       if (p.altitudeM != null) tiles.push(["mountain", `${p.altitudeM} m`, "Altitud"]);
-      if (p.satellites != null) tiles.push(["satellite", `${p.satellites}`, "Satélites"]);
+      if (p.averaged) tiles.push(["precision", `${p.averaged} puntos`, "Promediada"]);
+      if (p.satellites != null) tiles.push(["satellite", `${p.satellites} · ${gpsQuality(p.satellites)}`, "Satélites"]);
       if (d.lastGpsPosition && p.source !== "gps") tiles.push(["satellite", ago(d.lastGpsPosition.ts).replace("hace ", ""), "Último GPS"]);
       card.innerHTML = `
         <div class="card-title"><span class="bubble">${ic("pin", 17)}</span>Ubicación<span class="end src"><span class="si" style="background:${s.color}">${ic(s.icon, 14)}</span>${esc(srcText(p))}</span></div>
@@ -760,6 +784,7 @@
         ${row("sim", "SIM", d.iccid ?? "—")}
         ${row("globe", "Zona horaria", d.timezone != null ? `UTC${d.timezone >= 0 ? "+" : ""}${d.timezone}` : "—")}
         ${row("timer", "Envío", reportInterval(d))}
+        ${row("antenna", "Señal celular", d.signal != null ? `${SIGNAL_LABEL[signalBars(d.signal)]} (${d.signal}/100)` : "—")}
         ${d.lastWifiScan ? row("wifi", "Último WiFi", `${d.lastWifiScan.wifiCount} redes · ${ago(d.lastWifiScan.ts)}`) : ""}
         ${d.lastAlarms?.length ? row("warn", "Alarma del GPS", `${d.lastAlarms.join(", ")} · ${ago(d.lastAlarmAt)}`) : ""}
         ${prof ? row("trendDown", "Consumo medido", prof) : ""}
@@ -866,7 +891,8 @@
       for (const p of pts) {
         L.circleMarker([p.lat, p.lon], { radius: p.source === "gps" ? 4 : 5, color: "#fff", weight: 2, fillColor: src(p).color, fillOpacity: 0.95 }).bindPopup(popupHtml(p)).addTo(trackLayer);
       }
-      const last = d?.lastPosition && (!state.approx && d.lastPosition.source !== "gps" ? d.lastGpsPosition : d.lastPosition);
+      const best = d?.bestPosition ?? d?.lastPosition;
+      const last = best && (!state.approx && best.source !== "gps" ? d.lastGpsPosition : best);
       if (last) {
         if (last.accuracyM && last.source !== "gps") L.circle([last.lat, last.lon], { radius: last.accuracyM, color: src(last).color, weight: 1, fillOpacity: 0.08 }).addTo(lastLayer);
         L.marker([last.lat, last.lon], { icon: petIcon(src(last).color), zIndexOffset: 1000 }).bindPopup(`<b>${esc(petName(d))}</b><br>${popupHtml(last)}`).addTo(lastLayer);
@@ -901,7 +927,7 @@
       if (bounds.isValid()) map.fitBounds(bounds.pad(0.2), { maxZoom: 17 });
     }
     function centerOnPet() {
-      const p = currentDevice()?.lastPosition;
+      const p = currentDevice()?.bestPosition ?? currentDevice()?.lastPosition;
       if (p) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 17));
     }
     document.getElementById("btnCenter").innerHTML = ic("gps", 21);
@@ -912,7 +938,7 @@
 
     function renderMapChip(d) {
       const chip = document.getElementById("mapChip");
-      const p = d.lastPosition;
+      const p = d.bestPosition ?? d.lastPosition;
       if (!p) { chip.style.display = "none"; return; }
       const s = src(p);
       chip.style.display = "flex";
@@ -966,10 +992,17 @@
     });
 
     // ---------- Actualización ----------
+    let lastOk = true;
     function renderLive(ok) {
+      lastOk = ok;
       const el = document.getElementById("live");
-      el.className = ok ? "chip live" : "chip err";
-      el.innerHTML = ok ? `<span class="dot"></span><span class="t">En vivo · ${esc(fmtClock(Date.now()))}</span>` : `${ic("warn", 14)}<span class="t">Sin conexión</span>`;
+      if (!ok) {
+        el.className = "chip err";
+        el.innerHTML = `${ic("warn", 14)}<span class="t">Sin conexión</span>`;
+        return;
+      }
+      el.className = streamOk ? "chip live" : "chip";
+      el.innerHTML = `<span class="dot"></span><span class="t">${streamOk ? "En vivo" : "Conectando…"} · ${esc(fmtClock(Date.now()))}</span>`;
     }
     function renderAll() {
       const d = currentDevice();
@@ -987,6 +1020,10 @@
         state.devices = data.devices;
         if (!state.imei && state.devices.length) state.imei = state.devices[0].imei;
         const d = currentDevice();
+        if (d && state.askedAt && d.statusAt > state.askedAt) {
+          state.askedAt = null;
+          showToast({ level: "info", type: "battery_full", ts: Date.now(), text: `Batería: ${d.battery} %` });
+        }
         if (d) {
           const [t, b] = await Promise.all([
             getJson(`/api/gps/devices/${encodeURIComponent(d.imei)}/track?hours=${state.hours}&approx=${state.approx ? 1 : 0}`),
@@ -1027,12 +1064,41 @@
     document.getElementById("markPlace").addEventListener("click", () => setMarking(!state.marking));
     document.addEventListener("keydown", (e) => e.key === "Escape" && setMarking(false));
 
+    // En vivo: el servidor avisa apenas el GPS manda algo; además se revisa cada 30 s por si acaso.
+    let refreshing = false;
+    let again = false;
+    let refreshTimer = null;
+    let streamOk = false;
+    async function runRefresh() {
+      if (refreshing) { again = true; return; }
+      refreshing = true;
+      try { await refresh(); } finally { refreshing = false; }
+      if (again) { again = false; scheduleRefresh(150); }
+    }
+    function scheduleRefresh(ms = 350) {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(runRefresh, ms);
+    }
+    function connectStream() {
+      if (!("EventSource" in window)) return;
+      const es = new EventSource("/api/gps/stream");
+      es.addEventListener("open", () => { streamOk = true; renderLive(lastOk); });
+      es.addEventListener("update", (ev) => {
+        try {
+          const { imeis } = JSON.parse(ev.data);
+          if (!state.imei || imeis.includes(state.imei)) scheduleRefresh();
+        } catch {}
+      });
+      es.addEventListener("error", () => { streamOk = false; renderLive(lastOk); });
+    }
+
     showTab(state.tab);
     // /panel#alertas abre la campanita.
-    refresh().then(() => {
+    runRefresh().then(() => {
       if (location.hash === "#alertas") document.getElementById("alertsPanel").classList.add("open");
     });
-    setInterval(refresh, REFRESH_MS);
+    connectStream();
+    setInterval(runRefresh, REFRESH_MS);
     setInterval(renderAll, TICK_MS);
   </script>
 </body>

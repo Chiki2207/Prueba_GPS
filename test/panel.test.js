@@ -206,3 +206,39 @@ test("panel: nombre de la mascota y lecturas de batería para la gráfica", asyn
     server.close();
   }
 });
+
+test("panel: avisos en vivo y pedir batería (máximo una vez por minuto)", async () => {
+  const store = new GpsStore({ persist: false });
+  store.setConnected("777", "c1", true, "c1");
+  const asked = [];
+  const app = express();
+  app.use(createPanelRouter({ store, geolocatorName: "x", auth: createPanelAuth({ getCredentials: () => ({ user: "a", pass: "b" }) }), refreshDevice: (imei) => (asked.push(imei), 1) }));
+  const server = app.listen(0);
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const ok = { Authorization: `Basic ${Buffer.from("a:b").toString("base64")}` };
+  const ctrl = new AbortController();
+  try {
+    assert.equal((await fetch(`${base}/api/gps/stream`)).status, 401);
+    const res = await fetch(`${base}/api/gps/stream`, { headers: ok, signal: ctrl.signal });
+    assert.match(res.headers.get("content-type"), /text\/event-stream/);
+    const reader = res.body.getReader();
+    setTimeout(() => store.updateDevice("777", { battery: 50 }), 50);
+    let text = "";
+    while (!text.includes("event: update")) text += new TextDecoder().decode((await reader.read()).value);
+    assert.match(text, /"imeis":\["777"\]/);
+
+    const post = () => fetch(`${base}/api/gps/devices/777/refresh`, { method: "POST", headers: ok });
+    assert.equal((await post()).status, 200);
+    assert.deepEqual(asked, ["777"]);
+    const again = await post();
+    assert.equal(again.status, 429);
+    assert.ok((await again.json()).retryInSec > 0);
+    store.setConnected("777", "c1", false);
+    assert.equal((await fetch(`${base}/api/gps/devices/777/refresh`, { method: "POST", headers: ok })).status, 409); // desconectado
+  } finally {
+    ctrl.abort();
+    server.closeAllConnections?.();
+    server.close();
+  }
+});

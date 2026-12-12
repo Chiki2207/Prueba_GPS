@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { cleanTrack } from "./precision.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
@@ -51,7 +52,7 @@ export function createPanelAuth({ getCredentials = () => ({ user: process.env.GP
 const SCAN_MAX_AGE_MS = 15 * 60_000;
 
 /** Rutas del panel: /panel (página) y /api/gps/* (datos). */
-export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth() }) {
+export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null }) {
   const router = express.Router();
   router.use(["/panel", "/api/gps"], auth);
 
@@ -104,9 +105,51 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
     const since = Date.now() - hours * 3600_000;
     const includeApprox = req.query.approx !== "0";
     let track = store.getTrack(req.params.imei, since);
+    // Sin saltos falsos ni puntos con muy pocos satélites (raw=1 para verlos todos).
+    if (req.query.raw !== "1") track = cleanTrack(track);
     if (!includeApprox) track = track.filter((p) => p.source === "gps");
     res.set("Cache-Control", "no-store");
     res.json({ ok: true, imei: req.params.imei, hours, count: track.length, positions: track });
+  });
+
+  // Avisos en vivo: el panel se actualiza apenas el GPS manda algo (Server-Sent Events).
+  router.get("/api/gps/stream", (req, res) => {
+    res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+    res.flushHeaders?.();
+    res.write("retry: 3000\n\n");
+    const pending = new Set();
+    let timer = null;
+    const onChange = (imei) => {
+      pending.add(imei);
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        res.write(`event: update\ndata: ${JSON.stringify({ imeis: [...pending] })}\n\n`);
+        pending.clear();
+      }, 300);
+    };
+    store.events?.on("change", onChange);
+    const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
+    req.on("close", () => {
+      clearInterval(ping);
+      clearTimeout(timer);
+      store.events?.off("change", onChange);
+    });
+  });
+
+  // "Pedir batería ahora": el GPS se reconecta y al entrar manda su estado. Máximo una vez por minuto.
+  const lastRefresh = new Map();
+  router.post("/api/gps/devices/:imei/refresh", (req, res) => {
+    const d = store.devices.get(req.params.imei);
+    if (!d) return res.status(404).json({ ok: false, error: "GPS no encontrado" });
+    if (!refreshDevice) return res.status(503).json({ ok: false, error: "No disponible" });
+    if (!d.connected) return res.status(409).json({ ok: false, error: "El GPS no está conectado" });
+    const waitMs = (lastRefresh.get(req.params.imei) ?? 0) + 60_000 - Date.now();
+    if (waitMs > 0) return res.status(429).json({ ok: false, error: "Espera un momento", retryInSec: Math.ceil(waitMs / 1000) });
+    lastRefresh.set(req.params.imei, Date.now());
+    const closed = refreshDevice(req.params.imei);
+    console.log(`[PANEL] batería pedida para ${req.params.imei.slice(-6)} (reconexión, ${closed} conexión/es)`);
+    res.json({ ok: true, closed, requestedAt: Date.now() });
   });
 
   // Lecturas de batería para la gráfica del panel.

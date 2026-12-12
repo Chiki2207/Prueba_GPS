@@ -9,6 +9,7 @@ import { GpsStore } from "./store.js";
 import { createGeolocator } from "./geolocate.js";
 import { createPanelRouter } from "./panel.js";
 import { PlaceBook } from "./places.js";
+import { reconnectTopin } from "./topin.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -183,7 +184,7 @@ app.post("/api/position", (req, res) => {
 });
 
 // Panel web del GPS: /panel (mapa, recorrido, batería, estado) y /api/gps/* — con usuario y contraseña.
-app.use(createPanelRouter({ store, places, geolocatorName: geolocator.provider }));
+app.use(createPanelRouter({ store, places, geolocatorName: geolocator.provider, refreshDevice: reconnectTopin }));
 
 app.use((req, res) => {
   res.status(404).json({ error: "Not found" });
