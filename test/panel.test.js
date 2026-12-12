@@ -165,6 +165,11 @@ test("panel: apagado sin contraseña, pide usuario y contraseña, y entrega dato
     assert.equal(devices.devices[0].imei, "444");
     const track = await (await fetch(`${base}/api/gps/devices/444/track?hours=1`, { headers: ok })).json();
     assert.equal(track.count, 1);
+    // La clave del mapa solo se entrega con usuario y contraseña.
+    assert.equal((await fetch(`${base}/api/gps/config`)).status, 401);
+    process.env.GOOGLE_MAPS_JS_KEY = "clave-prueba";
+    assert.equal((await (await fetch(`${base}/api/gps/config`, { headers: ok })).json()).googleMapsKey, "clave-prueba");
+    delete process.env.GOOGLE_MAPS_JS_KEY;
     const html = await fetch(`${base}/panel`, { headers: ok });
     assert.equal(html.status, 200);
     assert.match(await html.text(), /Panel GPS/);

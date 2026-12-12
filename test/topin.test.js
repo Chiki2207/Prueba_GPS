@@ -91,15 +91,21 @@ test("respuesta tiene cabecera, largo, tipo, contenido y 0D 0A", () => {
   assert.equal(buildTopinResponse(0x0d, 0x01, Buffer.from([0x01])).toString("hex"), "78780d01010d0a");
 });
 
-function collect(socket, ms = 300) {
+/** Junta lo que responde el servidor hasta tener `bytes` bytes (o 3 s como máximo). */
+function collect(socket, bytes) {
   return new Promise((resolve) => {
     let buf = Buffer.alloc(0);
-    const onData = (c) => (buf = Buffer.concat([buf, c]));
-    socket.on("data", onData);
-    setTimeout(() => {
+    const done = () => {
+      clearTimeout(timer);
       socket.off("data", onData);
       resolve(buf);
-    }, ms);
+    };
+    const onData = (c) => {
+      buf = Buffer.concat([buf, c]);
+      if (buf.length >= bytes) done();
+    };
+    const timer = setTimeout(done, 3000);
+    socket.on("data", onData);
   });
 }
 
@@ -112,7 +118,7 @@ test("por TCP: el puerto 5003 acepta el login Topin, manda la hora y confirma lo
     await new Promise((r) => gps.once("connect", r));
 
     // Login -> "login aceptado" (78 78 0d 01 01 0d 0a) y enseguida la hora UTC (tipo 0x30, 7 bytes).
-    let got = collect(gps);
+    let got = collect(gps, 7 + 13);
     gps.write(Buffer.from(LOGIN, "hex"));
     let reply = (await got).toString("hex");
     assert.equal(reply.slice(0, 14), "78780d01010d0a");
@@ -123,13 +129,13 @@ test("por TCP: el puerto 5003 acepta el login Topin, manda la hora y confirma lo
     assert.equal(time.subarray(11).toString("hex"), "0d0a");
 
     // WiFi + antenas -> devuelve la hora del reporte.
-    got = collect(gps);
+    got = collect(gps, 12);
     gps.write(wifiFrame());
     reply = (await got).toString("hex");
     assert.equal(reply, "78780218" + "261211190937" + "0d0a");
 
     // GPS -> devuelve la hora del punto. Nunca el byte 0x00 de Xexun.
-    got = collect(gps);
+    got = collect(gps, 12);
     gps.write(gpsFrame());
     reply = (await got).toString("hex");
     assert.equal(reply, "78781610" + "1a0c0c000925" + "0d0a");

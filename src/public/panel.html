@@ -165,18 +165,67 @@
     const shortId = (imei) => `···${String(imei).slice(8, 14) || String(imei).slice(-6)}`;
     const deviceName = (d) => `${d.model ? `Topin ${d.model}` : "GPS"} · ${shortId(d.imei)}`;
 
-    // Mapa: estilo claro (CARTO Voyager) o satélite (Esri), sin claves.
+    // Mapa: Google Maps (como la app) si el servidor tiene clave; si no, OpenStreetMap. Satélite de Esri.
     const map = L.map("map", { zoomControl: true }).setView([4.65, -74.1], 12);
     const base = {
-      Mapa: L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-        maxZoom: 20, subdomains: "abcd", attribution: "&copy; OpenStreetMap &copy; CARTO",
+      OpenStreetMap: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19, attribution: "&copy; OpenStreetMap",
       }),
       Satélite: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", {
         maxZoom: 19, attribution: "Imágenes &copy; Esri",
       }),
     };
-    base.Mapa.addTo(map);
-    L.control.layers(base, null, { position: "topright" }).addTo(map);
+    base.OpenStreetMap.addTo(map);
+    const layerControl = L.control.layers(base, null, { position: "topright" }).addTo(map);
+    let mapNote = "";
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.async = true;
+        s.onload = resolve;
+        s.onerror = reject;
+        document.head.appendChild(s);
+      });
+    }
+
+    const googleLayers = [];
+    function useOsm(note) {
+      for (const l of googleLayers) {
+        if (map.hasLayer(l)) map.removeLayer(l);
+        layerControl.removeLayer(l);
+      }
+      if (!map.hasLayer(base.OpenStreetMap) && !map.hasLayer(base["Satélite"])) base.OpenStreetMap.addTo(map);
+      mapNote = note;
+    }
+    // Google llama a esta función si la clave no sirve para la web (restringida a Android/iOS, sin la API activa, etc.).
+    window.gm_authFailure = () => useOsm("La clave de Google no está habilitada para la web: usando OpenStreetMap");
+
+    async function setupGoogle(key) {
+      try {
+        await new Promise((resolve, reject) => {
+          window.__gmReady = resolve;
+          loadScript(`https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&loading=async&callback=__gmReady`).catch(reject);
+        });
+        await loadScript("https://unpkg.com/leaflet.gridlayer.googlemutant@0.16.0/dist/Leaflet.GoogleMutant.js");
+        const roadmap = L.gridLayer.googleMutant({ type: "roadmap", maxZoom: 21 });
+        const hybrid = L.gridLayer.googleMutant({ type: "hybrid", maxZoom: 21 });
+        googleLayers.push(roadmap, hybrid);
+        layerControl.addBaseLayer(roadmap, "Google");
+        layerControl.addBaseLayer(hybrid, "Google satélite");
+        map.removeLayer(base.OpenStreetMap);
+        roadmap.addTo(map);
+        mapNote = "Mapa: Google";
+      } catch {
+        useOsm("No se pudo cargar Google Maps: usando OpenStreetMap");
+      }
+    }
+
+    fetch("/api/gps/config", { credentials: "same-origin", cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((cfg) => (cfg.googleMapsKey ? setupGoogle(cfg.googleMapsKey) : (mapNote = "Mapa: OpenStreetMap")))
+      .catch(() => {});
     const placesLayer = L.layerGroup().addTo(map);
     const trackLayer = L.layerGroup().addTo(map);
     const lastLayer = L.layerGroup().addTo(map);
@@ -239,7 +288,12 @@
           <span class="muted">Último mensaje ${esc(ago(d.lastSeenAt))}</span>
         </div>`;
 
-      const interval = d.intervalSec ? (d.intervalSec >= 60 ? `${Math.round(d.intervalSec / 60)} min` : `${d.intervalSec} s`) : d.statusInterval != null ? `${d.statusInterval} min (según estado)` : "—";
+      // Intervalo: el que el GPS avisó (mensaje 0x98) o, si no, el medido entre los últimos puntos.
+      const fmtSec = (s) => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
+      const times = state.track.slice(-12).map((p) => p.receivedAt).filter(Boolean);
+      const gaps = times.slice(1).map((t, i) => (t - times[i]) / 1000).sort((a, b) => a - b);
+      const measured = gaps.length >= 2 ? gaps[Math.floor(gaps.length / 2)] : null;
+      const interval = d.intervalSec ? fmtSec(d.intervalSec) : measured ? `~${fmtSec(measured)} (medido)` : "—";
       document.getElementById("statusCard").innerHTML = `
         <h2>Estado</h2>
         <div class="grid">
@@ -278,6 +332,7 @@
         <div class="row"><span>Firmware</span><span>${esc(d.firmware ?? (d.firmwareVersion != null ? `v${d.firmwareVersion}` : "—"))}</span></div>
         <div class="row"><span>SIM (ICCID)</span><span>${esc(d.iccid ?? "—")}</span></div>
         <div class="row"><span>Zona horaria</span><span>${d.timezone != null ? `UTC${d.timezone >= 0 ? "+" : ""}${esc(d.timezone)}` : "—"}</span></div>
+        ${d.statusInterval != null ? `<div class="row"><span>Campo "intervalo" del estado</span><span>${esc(d.statusInterval)}</span></div>` : ""}
         <div class="row"><span>Primera conexión</span><span>${esc(fmtTime(d.firstSeenAt))}</span></div>
         <div class="row"><span>Última conexión</span><span>${esc(fmtTime(d.lastConnectedAt))}</span></div>
         <div class="row"><span>Puntos guardados</span><span>${esc(d.positionsStored ?? 0)}</span></div>
@@ -409,7 +464,7 @@
           renderDevice(d);
           renderTrack(d);
         }
-        document.getElementById("updated").innerHTML = `Actualizado ${esc(fmtClock(Date.now()))}<br>Ubicación aprox.: ${esc(data.geolocation)}`;
+        document.getElementById("updated").innerHTML = `Actualizado ${esc(fmtClock(Date.now()))}<br>Ubicación aprox.: ${esc(data.geolocation)}${mapNote ? ` · ${esc(mapNote)}` : ""}`;
       } catch (e) {
         document.getElementById("updated").textContent = `Error al actualizar: ${e.message}`;
       }

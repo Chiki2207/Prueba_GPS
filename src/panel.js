@@ -55,6 +55,12 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
   const router = express.Router();
   router.use(["/panel", "/api/gps"], auth);
 
+  // Clave de Google Maps para el mapa del panel (solo usuarios con contraseña). Va en .env: GOOGLE_MAPS_JS_KEY.
+  router.get("/api/gps/config", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, googleMapsKey: process.env.GOOGLE_MAPS_JS_KEY || null });
+  });
+
   router.get("/api/gps/places", (req, res) => {
     res.set("Cache-Control", "no-store");
     res.json({ ok: true, places: places?.listPlaces() ?? [] });
