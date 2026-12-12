@@ -245,6 +245,14 @@ export function parseStatus(content) {
     timezone: content[2] > 127 ? content[2] - 256 : content[2], // con signo: 0xFB = -5 (Colombia)
     intervalRaw: content[3],
   };
+  // ZX910: el estado trae 21 bytes y "cargando" va justo después de la señal (byte 5).
+  // Comprobado conectando el cargador: pasó de 00 a 01. El formato de Traccar (abajo) lo
+  // busca en el byte 8, que en este equipo siempre llega en 00.
+  if (content.length >= 21) {
+    s.rssi = content[4];
+    s.charging = content[5] > 0;
+    return s;
+  }
   let o = 4;
   if (content.length >= o + 1) s.rssi = content[o++];
   if (content.length >= o + 3) o += 3; // temperatura
@@ -319,7 +327,8 @@ export function parseFirmware(content) {
  * espera (login, hora, confirmaciones) y escribe todo en el log.
  *
  * Opcional: `store` (GpsStore) guarda estado y recorrido; `geolocator` convierte WiFi/antenas
- * en coordenadas aproximadas.
+ * en coordenadas aproximadas; `statusIntervalMin` (prueba) responde al estado pidiendo que lo
+ * mande cada N minutos, cambiando el byte de intervalo de la confirmación.
  */
 export function createTopinSession(socket, id, options = {}) {
   const log = options.log ?? console.log;
@@ -327,6 +336,7 @@ export function createTopinSession(socket, id, options = {}) {
   const store = options.store ?? null;
   const geolocator = options.geolocator ?? null;
   const places = options.places ?? null;
+  const statusIntervalMin = options.statusIntervalMin ?? null;
   const LEARN_WINDOW_MS = 2 * 60_000;
   let buffer = Buffer.alloc(0);
   let imei = null;
@@ -400,6 +410,14 @@ export function createTopinSession(socket, id, options = {}) {
     });
     // Si hace poco reportó redes WiFi, aprenderlas en este punto GPS.
     if (valid && !saved.stored) maybeLearn(saved, store.devices.get(imei)?.lastWifiScan);
+    if (!saved.stored) noteAlarms(g.alarms);
+  }
+
+  /** Alarmas que vienen dentro de los reportes de ubicación (cada minuto). */
+  function noteAlarms(alarms) {
+    if (!store || !imei || !alarms?.length) return;
+    store.updateDevice(imei, { lastAlarms: alarms, lastAlarmAt: Date.now() });
+    if (alarms.includes("batería baja")) store.deviceLowBattery(imei);
   }
 
   function send(out, label) {
@@ -455,7 +473,7 @@ export function createTopinSession(socket, id, options = {}) {
       log(`${base} | ${describeWifiLbs(w)}`);
       send(buildTopinResponse(f.length, f.type, f.content.subarray(0, 6)), `${hex2(f.type)} confirmación`);
       if (!w.error) saveFromWifi(w, f.type);
-      if (store && imei && w.alarms?.length) store.updateDevice(imei, { lastAlarms: w.alarms, lastAlarmAt: Date.now() });
+      if (!w.error && f.type !== 0x17 && f.type !== 0x19) noteAlarms(w.alarms);
       return;
     }
 
@@ -475,8 +493,15 @@ export function createTopinSession(socket, id, options = {}) {
           ...(s.charging != null ? { charging: s.charging } : {}),
           statusAt: Date.now(),
         });
+        store.recordBattery(imei, { battery: s.battery, charging: s.charging });
       }
-      send(buildTopinResponse(f.length, 0x13, f.content), "0x13 confirmación");
+      // Normalmente se devuelve lo mismo que mandó. En prueba: pedir el estado cada N minutos.
+      const reply = Buffer.from(f.content);
+      if (statusIntervalMin && reply.length >= 4) reply[3] = statusIntervalMin;
+      send(
+        buildTopinResponse(f.length, 0x13, reply),
+        statusIntervalMin ? `0x13 confirmación (pide estado cada ${statusIntervalMin})` : "0x13 confirmación",
+      );
       return;
     }
 
@@ -535,7 +560,16 @@ export function createTopinSession(socket, id, options = {}) {
       }
     },
     onClose() {
-      if (store && imei) store.setConnected(imei, id, false);
+      if (!store || !imei) return;
+      store.setConnected(imei, id, false);
+      const d = store.devices.get(imei);
+      if (d && !d.connected && !d.charging && d.battery != null && d.battery <= 10) {
+        store.addAlert(imei, {
+          type: "offline_low",
+          level: "critical",
+          text: `Se desconectó con ${d.battery} % de batería: probablemente se apagó`,
+        });
+      }
     },
   };
 }

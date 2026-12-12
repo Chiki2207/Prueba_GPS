@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { batteryAlerts, estimateBattery, pushSample } from "./battery.js";
 
 const DAY_MS = 86_400_000;
+const MAX_ALERTS = 50;
 
 /**
  * Estado de cada GPS y su recorrido, guardado en archivos del propio proyecto de prueba:
@@ -154,14 +156,55 @@ export class GpsStore {
     return p;
   }
 
+  /** Guarda una alerta del equipo (batería baja, cargador, apagado...) y la escribe en el log. */
+  addAlert(imei, alert) {
+    const d = this.#device(imei);
+    const a = { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, ts: Date.now(), ...alert };
+    d.alerts = [...(d.alerts ?? []), a].slice(-MAX_ALERTS);
+    console.log(`[ALERTA] imei=${imei} | ${a.level} | ${a.text}`);
+    this.#scheduleSave();
+    return a;
+  }
+
+  /**
+   * Lectura de batería del mensaje de estado: la guarda en el historial (para calcular cuánto
+   * dura) y genera las alertas que toquen. Devuelve las alertas nuevas.
+   */
+  recordBattery(imei, { battery, charging, ts = Date.now() }) {
+    if (!Number.isFinite(battery)) return [];
+    const d = this.#device(imei);
+    const history = Array.isArray(d.batteryHistory) ? d.batteryHistory : [];
+    const prev = history[history.length - 1];
+    const sample = { ts, battery, ...(charging != null ? { charging } : {}) };
+    const { alerts, memo } = batteryAlerts(prev, sample, d.batteryMemo);
+    d.batteryHistory = pushSample(history, sample);
+    d.batteryMemo = memo;
+    this.#scheduleSave();
+    return alerts.map((a) => this.addAlert(imei, a));
+  }
+
+  /** El GPS marcó "batería baja" en un reporte de ubicación (llega cada minuto, antes que el estado). */
+  deviceLowBattery(imei) {
+    const d = this.#device(imei);
+    if (d.charging || d.batteryMemo?.lowAlerted != null) return null;
+    d.batteryMemo = { ...d.batteryMemo, lowAlerted: 20 };
+    return this.addAlert(imei, {
+      type: "battery_low",
+      level: "warning",
+      text: `El GPS avisa batería baja${d.battery != null ? ` (${d.battery} %)` : ""}`,
+    });
+  }
+
   listDevices() {
     return [...this.devices.values()]
-      .map(({ lastWifiScan, ...d }) => ({
+      .map(({ lastWifiScan, batteryHistory, batteryMemo, alerts, ...d }) => ({
         ...d,
         iccid: d.iccid ? `…${String(d.iccid).slice(-4)}` : undefined,
         // Las MAC de las redes no salen del servidor; solo cuántas vio y cuándo.
         lastWifiScan: lastWifiScan ? { ts: lastWifiScan.ts, wifiCount: lastWifiScan.wifi?.length ?? 0 } : undefined,
         positionsStored: this.positions.get(d.imei)?.length ?? 0,
+        batteryEstimate: estimateBattery(batteryHistory),
+        alerts: (alerts ?? []).slice(-20),
       }))
       .sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));
   }

@@ -197,7 +197,19 @@ if (TCP_PORT > 0 && TCP_PORT === PORT) {
 }
 
 if (TCP_PORT > 0) {
-  startXexunTcpServer(TCP_PORT, { sendAck: tcpSendAck, store, geolocator, places });
+  // Prueba: pedirle al GPS Topin el estado (batería) cada N minutos. Vacío = no tocar.
+  const statusIntervalMin = Number(process.env.TOPIN_STATUS_INTERVAL_MIN) || null;
+  if (statusIntervalMin && (statusIntervalMin < 1 || statusIntervalMin > 60)) {
+    console.error("TOPIN_STATUS_INTERVAL_MIN debe estar entre 1 y 60; se ignora");
+  }
+  startXexunTcpServer(TCP_PORT, {
+    sendAck: tcpSendAck,
+    store,
+    geolocator,
+    places,
+    statusIntervalMin: statusIntervalMin >= 1 && statusIntervalMin <= 60 ? statusIntervalMin : null,
+  });
+  if (statusIntervalMin >= 1 && statusIntervalMin <= 60) console.log(`[TOPIN] prueba: se pide el estado cada ${statusIntervalMin} (TOPIN_STATUS_INTERVAL_MIN)`);
 } else {
   console.log("[TCP-Xexun] desactivado (TCP_PORT=0)");
 }

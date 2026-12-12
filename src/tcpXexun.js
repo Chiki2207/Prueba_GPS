@@ -98,7 +98,7 @@ function describePacket(dec) {
 }
 
 export function startXexunTcpServer(port, options = {}) {
-  const { sendAck = true, store = null, geolocator = null, places = null } = options;
+  const { sendAck = true, store = null, geolocator = null, places = null, statusIntervalMin = null } = options;
   if (!port || port < 1) return null;
 
   const server = net.createServer((socket) => {
@@ -124,7 +124,7 @@ export function startXexunTcpServer(port, options = {}) {
         } else if (chunk.length >= 2 && chunk[0] === 0x78 && chunk[1] === 0x78) {
           protocol = "topin";
           console.log(`[TCP] ${id} | protocolo Topin detectado (trama 78 78)`);
-          session = createTopinSession(socket, id, { store, geolocator, places });
+          session = createTopinSession(socket, id, { store, geolocator, places, statusIntervalMin });
         }
       }
       if (session) {
