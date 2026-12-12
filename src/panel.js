@@ -109,5 +109,26 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
     res.json({ ok: true, imei: req.params.imei, hours, count: track.length, positions: track });
   });
 
+  // Lecturas de batería para la gráfica del panel.
+  router.get("/api/gps/devices/:imei/battery", (req, res) => {
+    const d = store.devices.get(req.params.imei);
+    if (!d) return res.status(404).json({ ok: false, error: "GPS no encontrado" });
+    const hours = Math.min(Math.max(Number(req.query.hours) || 24, 1), 24 * 7);
+    const since = Date.now() - hours * 3600_000;
+    const samples = (d.batteryHistory ?? []).filter((s) => s.ts >= since);
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, hours, samples });
+  });
+
+  // Nombre de la mascota que lleva el GPS (vacío = sin nombre).
+  router.patch("/api/gps/devices/:imei", express.json({ limit: "2kb" }), (req, res) => {
+    if (!store.devices.has(req.params.imei)) return res.status(404).json({ ok: false, error: "GPS no encontrado" });
+    const raw = req.body?.name;
+    if (raw != null && typeof raw !== "string") return res.status(400).json({ ok: false, error: "Nombre inválido" });
+    const name = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 30);
+    store.setPetName(req.params.imei, name);
+    res.json({ ok: true, petName: name || null });
+  });
+
   return router;
 }

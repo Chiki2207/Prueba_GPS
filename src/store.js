@@ -109,6 +109,16 @@ export class GpsStore {
     return d;
   }
 
+  /** Nombre de la mascota (no cuenta como mensaje del GPS). */
+  setPetName(imei, name) {
+    const d = this.devices.get(imei);
+    if (!d) return null;
+    if (name) d.petName = name;
+    else delete d.petName;
+    this.#scheduleSave();
+    return d;
+  }
+
   countMessage(imei, type) {
     const d = this.#device(imei);
     d.counts[type] = (d.counts[type] ?? 0) + 1;

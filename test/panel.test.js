@@ -177,3 +177,32 @@ test("panel: apagado sin contraseña, pide usuario y contraseña, y entrega dato
     server.close();
   }
 });
+
+test("panel: nombre de la mascota y lecturas de batería para la gráfica", async () => {
+  const store = new GpsStore({ persist: false });
+  const origLog = console.log;
+  console.log = () => {};
+  store.recordBattery("555", { battery: 80, charging: false, ts: Date.now() - 2 * 3600_000 });
+  store.recordBattery("555", { battery: 75, charging: false, ts: Date.now() - 3600_000 });
+  store.recordBattery("555", { battery: 70, charging: false, ts: Date.now() - 48 * 3600_000 + 1 }); // fuera de 24 h no
+  console.log = origLog;
+  const lastSeen = store.devices.get("555").lastSeenAt;
+  const { server, base } = await startApp(store, "admin", "s3creta");
+  const ok = { Authorization: `Basic ${Buffer.from("admin:s3creta").toString("base64")}` };
+  try {
+    const bat = await (await fetch(`${base}/api/gps/devices/555/battery?hours=24`, { headers: ok })).json();
+    assert.deepEqual(bat.samples.map((s) => s.battery), [80, 75]);
+    assert.equal((await fetch(`${base}/api/gps/devices/999/battery`, { headers: ok })).status, 404);
+
+    const send = (body) => fetch(`${base}/api/gps/devices/555`, { method: "PATCH", headers: { ...ok, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    assert.equal((await (await send({ name: "  Luna   la  perrita  " })).json()).petName, "Luna la perrita");
+    assert.equal(store.listDevices()[0].petName, "Luna la perrita");
+    assert.equal(store.devices.get("555").lastSeenAt, lastSeen); // ponerle nombre no es un mensaje del GPS
+    assert.equal((await send({ name: 5 })).status, 400);
+    assert.equal((await (await send({ name: "" })).json()).petName, null);
+    assert.equal(store.listDevices()[0].petName, undefined);
+    assert.equal((await fetch(`${base}/api/gps/devices/555`, { method: "PATCH" })).status, 401);
+  } finally {
+    server.close();
+  }
+});
