@@ -771,6 +771,16 @@
       });
     }
 
+    // Consultas a Google del mes (tope 9.999 de las 10.000 gratis) y ubicaciones resueltas gratis.
+    function geoRows() {
+      const u = state.geoUsage;
+      if (!u || u.provider === "off") return "";
+      const n = (x) => Number(x ?? 0).toLocaleString("es-CO");
+      const row = (icon, label, value) => `<div class="irow"><span class="ri">${ic(icon, 16)}</span><span class="rl">${esc(label)}</span><span class="rv">${esc(value)}</span></div>`;
+      const google = u.provider === "google" ? row("map", "Google este mes", `${n(u.google)} / ${n(u.monthlyLimit)}${u.googleBlocked ? " · tope: usando gratis" : ""}`) : "";
+      return google + row("check", "Ubicadas gratis", n(u.learnedHits));
+    }
+
     // ---------- Equipo ----------
     function renderTech(d) {
       const row = (icon, label, value) => `<div class="irow"><span class="ri">${ic(icon, 16)}</span><span class="rl">${esc(label)}</span><span class="rv">${esc(value)}</span></div>`;
@@ -788,6 +798,7 @@
         ${d.lastWifiScan ? row("wifi", "Último WiFi", `${d.lastWifiScan.wifiCount} redes · ${ago(d.lastWifiScan.ts)}`) : ""}
         ${d.lastAlarms?.length ? row("warn", "Alarma del GPS", `${d.lastAlarms.join(", ")} · ${ago(d.lastAlarmAt)}`) : ""}
         ${prof ? row("trendDown", "Consumo medido", prof) : ""}
+        ${geoRows()}
         ${row("calendar", "Primera conexión", fmtTime(d.firstSeenAt))}
         ${row("link", "Última conexión", fmtTime(d.lastConnectedAt))}
         ${row("pin", "Puntos guardados", d.positionsStored ?? 0)}
@@ -1018,6 +1029,7 @@
         renderPlaces();
         const data = await getJson("/api/gps/devices");
         state.devices = data.devices;
+        state.geoUsage = data.geolocationUsage ?? null;
         if (!state.imei && state.devices.length) state.imei = state.devices[0].imei;
         const d = currentDevice();
         if (d && state.askedAt && d.statusAt > state.askedAt) {

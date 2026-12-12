@@ -23,7 +23,7 @@ try {
 const DATA_DIR = process.env.GPS_DATA_DIR || path.join(ROOT, "data");
 const store = new GpsStore({ dir: DATA_DIR }).load();
 const places = new PlaceBook({ dir: DATA_DIR }).load();
-const geolocator = createGeolocator();
+const geolocator = createGeolocator({ dir: DATA_DIR });
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     store.flush();
@@ -184,7 +184,7 @@ app.post("/api/position", (req, res) => {
 });
 
 // Panel web del GPS: /panel (mapa, recorrido, batería, estado) y /api/gps/* — con usuario y contraseña.
-app.use(createPanelRouter({ store, places, geolocatorName: geolocator.provider, refreshDevice: reconnectTopin }));
+app.use(createPanelRouter({ store, places, geolocatorName: geolocator.describe(), geolocator, refreshDevice: reconnectTopin }));
 
 app.use((req, res) => {
   res.status(404).json({ error: "Not found" });
@@ -229,7 +229,7 @@ server.listen(PORT, "0.0.0.0", () => {
       `  Rastreador Topin (mascotas, tramas 78 78): mismo puerto → SMS SERVER#IP#${TCP_PORT}# (log con [TOPIN] / [GPS-TOPIN])`,
     );
     console.log(
-      `  GET  /panel         — mapa del GPS (${process.env.GPS_PANEL_USER && process.env.GPS_PANEL_PASS ? "con usuario y contraseña" : "DESACTIVADO: falta GPS_PANEL_USER/GPS_PANEL_PASS en .env"}) | geolocalización WiFi/antenas: ${geolocator.provider}`,
+      `  GET  /panel         — mapa del GPS (${process.env.GPS_PANEL_USER && process.env.GPS_PANEL_PASS ? "con usuario y contraseña" : "DESACTIVADO: falta GPS_PANEL_USER/GPS_PANEL_PASS en .env"}) | geolocalización WiFi/antenas: ${geolocator.describe()}`,
     );
   }
   console.log("  GET  /health        — estado (incluye puerto TCP si aplica)");

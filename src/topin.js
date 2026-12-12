@@ -384,6 +384,7 @@ export function createTopinSession(socket, id, options = {}) {
     // 1) Datos propios: lugares marcados y redes aprendidas (gratis, no sale nada del servidor).
     const own = places?.locate(w.wifi);
     if (own) {
+      geolocator?.countLearned?.();
       store.addPosition(deviceImei, { ...common, lat: own.lat, lon: own.lon, accuracyM: own.accuracyM, source: own.source, provider: own.provider, placeName: own.placeName });
       log(
         `[GPS-TOPIN] ${id} | imei=${deviceImei} | ${own.placeName ? `en "${own.placeName}"` : "aprox por redes aprendidas"} | lat=${own.lat.toFixed(6)} lon=${own.lon.toFixed(6)} | ±${own.accuracyM}m | ${own.matches} redes reconocidas`,
@@ -402,6 +403,12 @@ export function createTopinSession(socket, id, options = {}) {
         }
         const source = r.usedWifi ? "wifi" : "lbs";
         store.addPosition(deviceImei, { ...common, lat: r.lat, lon: r.lon, accuracyM: r.accuracyM, source, provider: r.provider });
+        // Aprende solo: estas redes quedan guardadas en ese punto y la próxima vez se ubican
+        // gratis, sin preguntar afuera (pesan menos que lo aprendido con GPS).
+        if (places && r.usedWifi && !r.cached && r.accuracyM > 0 && r.accuracyM <= 60 && w.wifi.length >= 2) {
+          places.learn(w.wifi.map((a) => a.mac), r.lat, r.lon, { weight: 0.5 });
+          log(`[LUGARES] ${id} | imei=${deviceImei} | aprendidas ${w.wifi.length} redes WiFi con la respuesta de ${r.provider} (±${r.accuracyM}m)`);
+        }
         log(
           `[GPS-TOPIN] ${id} | imei=${deviceImei} | aprox por ${source === "wifi" ? "WiFi" : "antenas"} | lat=${r.lat.toFixed(6)} lon=${r.lon.toFixed(6)} | ±${r.accuracyM}m | ${r.provider}${r.cached ? " (caché)" : ""} | mapa=https://maps.google.com/?q=${r.lat.toFixed(6)},${r.lon.toFixed(6)}`,
         );

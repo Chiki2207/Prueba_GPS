@@ -52,7 +52,7 @@ export function createPanelAuth({ getCredentials = () => ({ user: process.env.GP
 const SCAN_MAX_AGE_MS = 15 * 60_000;
 
 /** Rutas del panel: /panel (página) y /api/gps/* (datos). */
-export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null }) {
+export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null, geolocator = null }) {
   const router = express.Router();
   router.use(["/panel", "/api/gps"], auth);
 
@@ -97,7 +97,7 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
 
   router.get("/api/gps/devices", (req, res) => {
     res.set("Cache-Control", "no-store");
-    res.json({ ok: true, now: Date.now(), geolocation: geolocatorName, devices: store.listDevices() });
+    res.json({ ok: true, now: Date.now(), geolocation: geolocatorName, geolocationUsage: geolocator?.stats?.() ?? null, devices: store.listDevices() });
   });
 
   router.get("/api/gps/devices/:imei/track", (req, res) => {
