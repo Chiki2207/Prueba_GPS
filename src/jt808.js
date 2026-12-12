@@ -1,5 +1,6 @@
 /**
- * JT/T 808 (2013) para rastreadores que hablan "808" (p. ej. el Topin rosado de mascotas).
+ * JT/T 808 (2013) para rastreadores que hablan "808". (Ojo: el Topin rosado de mascotas NO usa
+ * este protocolo por defecto; habla el suyo, tramas 78 78; ver topin.js.)
  *
  * Trama: 0x7E | cabecera | cuerpo | checksum (XOR) | 0x7E
  * Escape dentro de la trama: 0x7E <-> 0x7D 0x02, 0x7D <-> 0x7D 0x01.

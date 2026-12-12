@@ -1,0 +1,397 @@
+/**
+ * Protocolo propio de Topin (rastreador rosado de mascotas): tramas 0x78 0x78 ... 0x0D 0x0A,
+ * parecido a Concox/GT06 pero sin número de serie ni CRC.
+ *
+ *   78 78 | largo | tipo | contenido | 0D 0A
+ *
+ * Ojo: el "largo" no siempre es el largo real (en el login vale 0x0D aunque vienen menos bytes,
+ * y en los reportes WiFi es la cantidad de redes). Por eso las tramas se cortan como lo hace
+ * Traccar (Gt06FrameDecoder): primero por el largo y, si no cuadra, por el primer 0D 0A válido.
+ *
+ * Formatos y respuestas basados en el decodificador Topin de Traccar (Apache 2.0):
+ * https://github.com/traccar/traccar/blob/master/src/main/java/org/traccar/protocol/TopinProtocolDecoder.java
+ */
+
+const TZ_CO = "America/Bogota";
+const coLocaleOpts = { timeZone: TZ_CO, dateStyle: "short", timeStyle: "medium" };
+const MAX_BUFFER = 64 * 1024;
+
+export const TOPIN_TYPES = {
+  0x01: "login",
+  0x08: "GPS (formato 2)",
+  0x09: "GPS guardado (formato 2)",
+  0x10: "GPS",
+  0x11: "GPS guardado",
+  0x13: "estado",
+  0x14: "reposo",
+  0x15: "restablecer de fábrica",
+  0x17: "WiFi guardado",
+  0x18: "WiFi + antenas",
+  0x19: "WiFi + antenas guardado",
+  0x1a: "WiFi + antenas (formato 2)",
+  0x30: "pide hora",
+  0x41: "número SOS",
+  0x69: "WiFi",
+  0x92: "vibración activada",
+  0x93: "vibración desactivada",
+  0x94: "alarma de vibración",
+  0x99: "alarma SOS",
+};
+
+const WIFI_TYPES = new Set([0x17, 0x18, 0x19, 0x1a, 0x69]);
+
+const hex2 = (n) => `0x${n.toString(16).padStart(2, "0")}`;
+
+function chunkHex(buf, max = 128) {
+  const s = buf.toString("hex");
+  return s.length > max * 2 ? `${s.slice(0, max * 2)}…` : s;
+}
+
+function colombiaTime(ms) {
+  return new Date(ms).toLocaleString("es-CO", coLocaleOpts);
+}
+
+function isHeader(buf, i) {
+  return (buf[i] === 0x78 && buf[i + 1] === 0x78) || (buf[i] === 0x79 && buf[i + 1] === 0x79);
+}
+
+/**
+ * Separa tramas completas. Devuelve lo que sobra para juntarlo con el siguiente paquete TCP.
+ * Si el búfer no empieza con 78 78 (o 79 79), salta hasta la siguiente cabecera.
+ */
+export function extractTopinFrames(buffer) {
+  const frames = [];
+  let discarded = 0;
+  let buf = buffer;
+  for (;;) {
+    let start = 0;
+    while (start + 1 < buf.length && !isHeader(buf, start)) start++;
+    if (start > 0) {
+      discarded += start;
+      buf = buf.subarray(start);
+    }
+    if (buf.length < 5 || !isHeader(buf, 0)) break;
+
+    let expected = 4; // cabecera + 0D 0A
+    if (buf[0] === 0x78) expected += 1 + buf[2];
+    else expected += 2 + buf.readUInt16BE(2);
+
+    let frameLength = 0;
+    if (buf.length >= expected && buf[expected - 2] === 0x0d && buf[expected - 1] === 0x0a) {
+      frameLength = expected;
+    } else {
+      for (let i = 0; i + 1 < buf.length; i++) {
+        if (buf[i] === 0x0d && buf[i + 1] === 0x0a && i + 2 >= expected - 3) {
+          frameLength = i + 2;
+          break;
+        }
+      }
+    }
+    if (!frameLength) break; // trama incompleta: esperar más datos
+    frames.push(buf.subarray(0, frameLength));
+    buf = buf.subarray(frameLength);
+  }
+  return { frames, rest: buf, discarded };
+}
+
+/** Separa cabecera, largo, tipo y contenido (sin el 0D 0A final). */
+export function parseTopinFrame(frame) {
+  const short = frame[0] === 0x78;
+  const length = short ? frame[2] : frame.readUInt16BE(2);
+  const typeIndex = short ? 3 : 4;
+  return {
+    short,
+    length,
+    type: frame[typeIndex],
+    content: Buffer.from(frame.subarray(typeIndex + 1, frame.length - 2)),
+  };
+}
+
+/** Arma una respuesta: 78 78 | largo | tipo | contenido | 0D 0A. */
+export function buildTopinResponse(length, type, content = Buffer.alloc(0)) {
+  return Buffer.concat([Buffer.from([0x78, 0x78, length & 0xff, type]), content, Buffer.from([0x0d, 0x0a])]);
+}
+
+/** Hora actual en UTC: año (2), mes, día, hora, minuto, segundo. */
+export function utcTimeBytes(date = new Date()) {
+  const b = Buffer.alloc(7);
+  b.writeUInt16BE(date.getUTCFullYear(), 0);
+  b[2] = date.getUTCMonth() + 1;
+  b[3] = date.getUTCDate();
+  b[4] = date.getUTCHours();
+  b[5] = date.getUTCMinutes();
+  b[6] = date.getUTCSeconds();
+  return b;
+}
+
+export function parseLogin(content) {
+  return {
+    imei: content.subarray(0, 8).toString("hex").slice(1),
+    extraHex: content.subarray(8).toString("hex"),
+  };
+}
+
+function binaryTimeMs(b, o) {
+  // AA MM DD hh mm ss en binario, UTC (así lo maneja Traccar para Topin).
+  return Date.UTC(2000 + b[o], b[o + 1] - 1, b[o + 2], b[o + 3], b[o + 4], b[o + 5]);
+}
+
+function bcdTimeMs(b, o) {
+  const s = b.subarray(o, o + 6).toString("hex");
+  if (!/^\d{12}$/.test(s)) return NaN;
+  const [yy, mo, dd, hh, mi, ss] = s.match(/../g).map(Number);
+  return Date.UTC(2000 + yy, mo - 1, dd, hh, mi, ss);
+}
+
+function decodeAlarm(byte) {
+  const alarms = [];
+  if (byte & 0x01) alarms.push("vibración");
+  if (byte & 0x02) alarms.push("exceso de velocidad");
+  if (byte & 0x10) alarms.push("batería baja");
+  return alarms;
+}
+
+/** GPS (0x10 / 0x11), formato GT06: hora, satélites, lat, lon, velocidad, rumbo/banderas, [altitud, alarma]. */
+export function parseGps(content) {
+  if (content.length < 18) return { error: "GPS incompleto" };
+  let lat = content.readUInt32BE(7) / 1_800_000;
+  let lon = content.readUInt32BE(11) / 1_800_000;
+  const flags = content.readUInt16BE(16);
+  if (!(flags & (1 << 10))) lat = -lat; // bit 10 = norte
+  if (flags & (1 << 11)) lon = -lon; // bit 11 = oeste
+  const gps = {
+    timestampMs: binaryTimeMs(content, 0),
+    satellites: content[6] & 0x0f,
+    lat,
+    lon,
+    speedKmh: content[15],
+    courseDeg: flags & 0x3ff,
+    fix: Boolean(flags & (1 << 12)),
+    alarms: [],
+  };
+  if (content.length >= 21) {
+    gps.altitudeM = content.readInt16BE(18);
+    gps.alarms = decodeAlarm(content[20]);
+  }
+  return gps;
+}
+
+function readCoordinate2(b, o) {
+  const degrees = b[o];
+  const negative = (b[o + 1] & 0xf0) > 0;
+  const decimal = b.readUIntBE(o + 1, 3) & 0x0fffff;
+  const v = degrees + decimal / 1_000_000;
+  return negative ? -v : v;
+}
+
+/** GPS formato 2 (0x08 / 0x09). */
+export function parseGps2(content) {
+  if (content.length < 25) return { error: "GPS (formato 2) incompleto" };
+  return {
+    timestampMs: binaryTimeMs(content, 0),
+    lat: readCoordinate2(content, 6),
+    lon: readCoordinate2(content, 10),
+    speedKmh: content[22],
+    courseDeg: content[23] * 2,
+    satellites: content[24],
+    alarms: [],
+  };
+}
+
+/**
+ * WiFi + antenas (0x17, 0x18, 0x19, 0x1A, 0x69): hora BCD, N redes WiFi (N = campo largo),
+ * cantidad de antenas, MCC, MNC y antenas. Las antenas pueden venir con LAC/CID de 2 bytes
+ * o de 4 (4G); se decide por los bytes que quedan.
+ */
+export function parseWifiLbs(type, length, content) {
+  if (content.length < 6) return { error: "reporte WiFi incompleto" };
+  const out = { timestampMs: bcdTimeMs(content, 0), wifi: [], cells: [], alarms: [] };
+  let o = 6;
+  for (let i = 0; i < length && o + 7 <= content.length; i++, o += 7) {
+    out.wifi.push({
+      mac: [...content.subarray(o, o + 6)].map((b) => b.toString(16).padStart(2, "0")).join(":"),
+      signal: content[o + 6],
+    });
+  }
+  if (o + 4 > content.length) return out;
+  const cellCount = content[o];
+  out.mcc = content.readUInt16BE(o + 1);
+  out.mnc = content[o + 3];
+  o += 4;
+  const remaining = content.length - o;
+  const wide = type === 0x1a || remaining >= cellCount * 9;
+  const size = wide ? 9 : 5;
+  for (let i = 0; i < cellCount && o + size <= content.length; i++, o += size) {
+    out.cells.push(
+      wide
+        ? { lac: content.readUInt32BE(o), cid: content.readUInt32BE(o + 4), signal: content[o + 8] }
+        : { lac: content.readUInt16BE(o), cid: content.readUInt16BE(o + 2), signal: content[o + 4] },
+    );
+  }
+  if (o < content.length) out.alarms = decodeAlarm(content[o]);
+  return out;
+}
+
+/** Estado (0x13): batería, versión, zona horaria, intervalo y opcionales (señal, temperatura, carga, pulso). */
+export function parseStatus(content) {
+  const s = {
+    battery: content[0],
+    firmware: content[1],
+    timezone: content[2],
+    intervalRaw: content[3],
+  };
+  let o = 4;
+  if (content.length >= o + 1) s.rssi = content[o++];
+  if (content.length >= o + 3) o += 3; // temperatura
+  if (content.length >= o + 1) s.charging = content[o++] > 0;
+  if (content.length >= o + 1) s.heartRate = content[o++];
+  return s;
+}
+
+function durationText(sec) {
+  if (sec < 3600) return `${Math.round(sec / 60)}m`;
+  if (sec < 48 * 3600) return `${(sec / 3600).toFixed(1)}h`;
+  return `${(sec / 86400).toFixed(1)} días`;
+}
+
+function ageText(ms) {
+  if (Number.isNaN(ms)) return null;
+  const sec = (Date.now() - ms) / 1000;
+  if (sec < 90 && sec > -90) return null;
+  if (sec < 0) return `reloj del equipo adelantado ~${durationText(-sec)}`;
+  return `~${durationText(sec)} más antiguo`;
+}
+
+function describeGps(g) {
+  if (g.error) return `error=${g.error}`;
+  const parts = [`llegóCO=${colombiaTime(Date.now())}`];
+  if (!Number.isNaN(g.timestampMs)) {
+    parts.push(`puntoGpsCO=${colombiaTime(g.timestampMs)}`);
+    const age = ageText(g.timestampMs);
+    if (age) parts.push(age);
+  }
+  parts.push(`lat=${g.lat.toFixed(6)} lon=${g.lon.toFixed(6)}`);
+  if (g.fix != null) parts.push(`fix=${g.fix ? "sí" : "no"}`);
+  parts.push(`vel=${g.speedKmh}km/h`, `rumbo=${g.courseDeg}°`);
+  if (g.altitudeM != null) parts.push(`alt=${g.altitudeM}m`);
+  parts.push(`sats=${g.satellites}`);
+  if (g.alarms.length) parts.push(`alarmas=${g.alarms.join(",")}`);
+  if (g.fix !== false) parts.push(`mapa=https://maps.google.com/?q=${g.lat.toFixed(6)},${g.lon.toFixed(6)}`);
+  return parts.join(" | ");
+}
+
+function describeWifiLbs(w) {
+  if (w.error) return `error=${w.error}`;
+  const parts = [`llegóCO=${colombiaTime(Date.now())}`];
+  if (!Number.isNaN(w.timestampMs)) {
+    parts.push(`horaEquipoCO=${colombiaTime(w.timestampMs)}`);
+    const age = ageText(w.timestampMs);
+    if (age) parts.push(age);
+  }
+  parts.push(`WiFi=${w.wifi.length} redes`);
+  if (w.cells.length) {
+    const c = w.cells[0];
+    parts.push(`LBS MCC=${w.mcc} MNC=${w.mnc} LAC=${c.lac} CID=${c.cid} (${w.cells.length} antenas)`);
+  }
+  if (w.alarms.length) parts.push(`alarmas=${w.alarms.join(",")}`);
+  parts.push("sin GPS (ubicación aproximada por WiFi/antenas)");
+  return parts.join(" | ");
+}
+
+/**
+ * Atiende una conexión TCP Topin: junta paquetes, corta tramas, responde lo que el equipo
+ * espera (login, hora, confirmaciones) y escribe todo en el log.
+ */
+export function createTopinSession(socket, id, options = {}) {
+  const log = options.log ?? console.log;
+  const logError = options.logError ?? console.error;
+  let buffer = Buffer.alloc(0);
+  let imei = null;
+
+  function send(out, label) {
+    try {
+      socket.write(out);
+    } catch (e) {
+      logError(`[TOPIN] ${id} | error enviando ${label}:`, e.message);
+      return;
+    }
+    log(`[TOPIN] ${id} | → ${label} | hex=${out.toString("hex")}`);
+  }
+
+  function sendTime(type) {
+    send(buildTopinResponse(7, type, utcTimeBytes()), `${hex2(type)} hora UTC`);
+  }
+
+  function handleFrame(frame) {
+    const f = parseTopinFrame(frame);
+    const base = `[TOPIN] ${id} | imei=${imei ?? "?"} | msg=${hex2(f.type)} ${TOPIN_TYPES[f.type] ?? "desconocido"}`;
+
+    if (f.type === 0x01) {
+      const login = parseLogin(f.content);
+      imei = login.imei;
+      log(`[TOPIN] ${id} | imei=${imei} | msg=0x01 login${login.extraHex ? ` | extra=${login.extraHex}` : ""}`);
+      send(buildTopinResponse(f.length, 0x01, Buffer.from([0x01])), "0x01 login aceptado");
+      sendTime(0x30);
+      return;
+    }
+
+    if (f.type === 0x10 || f.type === 0x11) {
+      const g = parseGps(f.content);
+      log(`[GPS-TOPIN] ${id} | imei=${imei ?? "?"} | ${f.type === 0x11 ? "guardado | " : ""}${describeGps(g)}`);
+      send(buildTopinResponse(f.length, f.type, f.content.subarray(0, 6)), `${hex2(f.type)} confirmación`);
+      return;
+    }
+
+    if (f.type === 0x08 || f.type === 0x09) {
+      log(`[GPS-TOPIN] ${id} | imei=${imei ?? "?"} | ${f.type === 0x09 ? "guardado | " : ""}${describeGps(parseGps2(f.content))}`);
+      return; // Traccar no responde a este tipo
+    }
+
+    if (WIFI_TYPES.has(f.type)) {
+      const w = parseWifiLbs(f.type, f.length, f.content);
+      log(`${base} | ${describeWifiLbs(w)}`);
+      send(buildTopinResponse(f.length, f.type, f.content.subarray(0, 6)), `${hex2(f.type)} confirmación`);
+      return;
+    }
+
+    if (f.type === 0x13) {
+      const s = parseStatus(f.content);
+      const parts = [`bat=${s.battery}%`, `firmware=${s.firmware}`, `zona=${s.timezone}`, `intervalo=${s.intervalRaw}`];
+      if (s.rssi != null) parts.push(`señal=${s.rssi}`);
+      if (s.charging != null) parts.push(s.charging ? "cargando" : "sin cargar");
+      log(`${base} | ${parts.join(" | ")} | contenido=${f.content.toString("hex")}`);
+      send(buildTopinResponse(f.length, 0x13, f.content), "0x13 confirmación");
+      return;
+    }
+
+    if (f.type === 0x30) {
+      log(base);
+      sendTime(0x30);
+      return;
+    }
+
+    // 0x94 vibración, 0x99 SOS y demás: solo registrar (Traccar no responde a estos).
+    log(`${base} | largo=${f.length} | contenido=${chunkHex(f.content)}`);
+  }
+
+  return {
+    onData(chunk) {
+      log(`[TOPIN] ${id} | len=${chunk.length} | hex=${chunkHex(chunk)}`);
+      buffer = buffer.length ? Buffer.concat([buffer, chunk]) : Buffer.from(chunk);
+      const { frames, rest, discarded } = extractTopinFrames(buffer);
+      if (discarded) log(`[TOPIN] ${id} | ${discarded} bytes fuera de trama descartados`);
+      buffer = Buffer.from(rest);
+      if (buffer.length > MAX_BUFFER) {
+        log(`[TOPIN] ${id} | búfer sin cierre 0D 0A (${buffer.length} bytes), se descarta`);
+        buffer = Buffer.alloc(0);
+      }
+      for (const frame of frames) {
+        try {
+          handleFrame(frame);
+        } catch (e) {
+          logError(`[TOPIN] ${id} | error procesando trama:`, e.message, frame.toString("hex"));
+        }
+      }
+    },
+  };
+}

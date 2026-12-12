@@ -121,8 +121,9 @@ app.get("/health", (req, res) => {
     port: PORT,
     http: PORT,
     tcpXexun: TCP_PORT > 0 ? TCP_PORT : null,
-    // JT808 (Topin y similares) usa el mismo puerto TCP; se detecta por la trama 0x7E.
+    // JT808 (trama 0x7E) y Topin (trama 78 78) usan el mismo puerto TCP; se detectan solos.
     tcpJt808: TCP_PORT > 0 ? TCP_PORT : null,
+    tcpTopin: TCP_PORT > 0 ? TCP_PORT : null,
   });
 });
 
@@ -179,7 +180,10 @@ server.listen(PORT, "0.0.0.0", () => {
       `  Rastreador Xexun (binario): en "Cambiar IP" usa IP:puerto → :${TCP_PORT} (abre ${TCP_PORT}/tcp en ufw)`,
     );
     console.log(
-      `  Rastreador JT808 (Topin, tramas 7E): mismo puerto → SMS SERVER#IP#${TCP_PORT}# (log con [JT808] / [GPS-JT808])`,
+      `  Rastreador JT808 (tramas 7E): mismo puerto (log con [JT808] / [GPS-JT808])`,
+    );
+    console.log(
+      `  Rastreador Topin (mascotas, tramas 78 78): mismo puerto → SMS SERVER#IP#${TCP_PORT}# (log con [TOPIN] / [GPS-TOPIN])`,
     );
   }
   console.log("  GET  /health        — estado (incluye puerto TCP si aplica)");

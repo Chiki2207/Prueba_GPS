@@ -1,6 +1,7 @@
 import net from "node:net";
 import { decodePacket, splitPackets, hasTrustworthyGps } from "./xexunDecoder.js";
 import { createJt808Session } from "./jt808.js";
+import { createTopinSession } from "./topin.js";
 
 /**
  * Rastreadores Xexun (PO2, etc.): muchos hablan por TCP con tramas 0xFA 0xAF, no por HTTP.
@@ -103,8 +104,12 @@ export function startXexunTcpServer(port, options = {}) {
   const server = net.createServer((socket) => {
     const id = `${socket.remoteAddress ?? "?"}:${socket.remotePort ?? "?"}`;
     let totalBytes = 0;
-    // El protocolo se decide con el primer paquete: 0x7E = JT808 (Topin y similares), lo demás = Xexun.
-    let jt808 = null;
+    // El protocolo se decide con el primer paquete:
+    //   0x7E      = JT808
+    //   0x78 0x78 = Topin (el rastreador rosado de mascotas)
+    //   lo demás  = Xexun (FA AF), como siempre
+    let session = null;
+    let protocol = "xexun";
     let protocolChosen = false;
     console.log(`[TCP-Xexun] conexión ${id}`);
 
@@ -113,13 +118,18 @@ export function startXexunTcpServer(port, options = {}) {
       if (!protocolChosen) {
         protocolChosen = true;
         if (chunk[0] === 0x7e) {
+          protocol = "jt808";
           console.log(`[TCP] ${id} | protocolo JT808 detectado (trama 7E)`);
-          jt808 = createJt808Session(socket, id);
+          session = createJt808Session(socket, id);
+        } else if (chunk.length >= 2 && chunk[0] === 0x78 && chunk[1] === 0x78) {
+          protocol = "topin";
+          console.log(`[TCP] ${id} | protocolo Topin detectado (trama 78 78)`);
+          session = createTopinSession(socket, id);
         }
       }
-      if (jt808) {
-        // JT808 responde con sus propias tramas; no se manda el byte 0x00 de Xexun.
-        jt808.onData(chunk);
+      if (session) {
+        // JT808 y Topin responden con sus propias tramas; no se manda el byte 0x00 de Xexun.
+        session.onData(chunk);
         return;
       }
 
@@ -170,7 +180,7 @@ export function startXexunTcpServer(port, options = {}) {
           `[TCP-Xexun] cierre ${id} | sin datos (0 bytes) — suele ser sondeo de red o cliente que no mandó carga; no es todavía una trama del GPS`,
         );
       } else {
-        const tag = jt808 ? "[JT808]" : "[TCP-Xexun]";
+        const tag = { jt808: "[JT808]", topin: "[TOPIN]" }[protocol] ?? "[TCP-Xexun]";
         console.log(`${tag} cierre ${id} | total recibido ${totalBytes} bytes`);
       }
     });
