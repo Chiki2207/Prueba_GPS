@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { batteryAlerts, estimateBattery, pushSample } from "./battery.js";
+import { batteryAlerts, estimateBattery, learnDrain, pushSample } from "./battery.js";
 
 const DAY_MS = 86_400_000;
 const MAX_ALERTS = 50;
@@ -175,10 +175,13 @@ export class GpsStore {
     const d = this.#device(imei);
     const history = Array.isArray(d.batteryHistory) ? d.batteryHistory : [];
     const prev = history[history.length - 1];
-    const sample = { ts, battery, ...(charging != null ? { charging } : {}) };
+    // El firmware 30 manda también un estado corto (5 bytes) que no dice si carga: se toma el último conocido.
+    const knownCharging = charging ?? d.charging;
+    const sample = { ts, battery, ...(knownCharging != null ? { charging: knownCharging } : {}) };
     const { alerts, memo } = batteryAlerts(prev, sample, d.batteryMemo);
     d.batteryHistory = pushSample(history, sample);
     d.batteryMemo = memo;
+    if (!sample.charging) d.batteryProfile = learnDrain(d.batteryProfile, d.batteryHistory, d.intervalSec);
     this.#scheduleSave();
     return alerts.map((a) => this.addAlert(imei, a));
   }
@@ -197,13 +200,14 @@ export class GpsStore {
 
   listDevices() {
     return [...this.devices.values()]
-      .map(({ lastWifiScan, batteryHistory, batteryMemo, alerts, ...d }) => ({
+      .map(({ lastWifiScan, batteryHistory, batteryMemo, batteryProfile, alerts, ...d }) => ({
         ...d,
         iccid: d.iccid ? `…${String(d.iccid).slice(-4)}` : undefined,
         // Las MAC de las redes no salen del servidor; solo cuántas vio y cuándo.
         lastWifiScan: lastWifiScan ? { ts: lastWifiScan.ts, wifiCount: lastWifiScan.wifi?.length ?? 0 } : undefined,
         positionsStored: this.positions.get(d.imei)?.length ?? 0,
-        batteryEstimate: estimateBattery(batteryHistory),
+        batteryEstimate: estimateBattery(batteryHistory, { intervalSec: d.intervalSec, profile: batteryProfile }),
+        batteryProfile,
         alerts: (alerts ?? []).slice(-20),
       }))
       .sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batteryAlerts, estimateBattery } from "../src/battery.js";
+import { batteryAlerts, estimateBattery, learnDrain } from "../src/battery.js";
 import { GpsStore } from "../src/store.js";
 import { createTopinSession, parseStatus } from "../src/topin.js";
 
@@ -34,14 +34,40 @@ test("duración: con lecturas a saltos calcula el ritmo y cuánto le queda", () 
   assert.ok(e.hoursFullCharge > 28 && e.hoursFullCharge < 40);
 });
 
-test("duración: con pocos datos no inventa y dice cuánto falta", () => {
-  const e = estimateBattery([
-    { ts: t0, battery: 50, charging: false },
-    { ts: t0 + 8 * MIN, battery: 50, charging: false },
-  ]);
-  assert.equal(e.ready, false);
-  assert.ok(e.needMin > 0);
+test("duración: desde la primera lectura da un número con el consumo típico", () => {
+  const e = estimateBattery([{ ts: t0, battery: 50, charging: false }], { intervalSec: 60 });
+  assert.equal(e.ready, true);
+  assert.equal(e.method, "típico");
+  assert.equal(e.ratePerHour, 2.5);
+  assert.equal(e.hoursLeft, 20);
+  assert.equal(e.hoursFullCharge, 40);
+  assert.equal(e.approxInterval, null);
+  // Con otro intervalo de reporte usa el típico de 1 min y avisa que es aproximado.
+  assert.equal(estimateBattery([{ ts: t0, battery: 50 }], { intervalSec: 600 }).approxInterval, 60);
   assert.equal(estimateBattery([]), null);
+});
+
+test("duración: el consumo aprendido del equipo reemplaza al típico", () => {
+  // 6 h sin cargador bajando 1 % por hora.
+  const history = Array.from({ length: 46 }, (_, i) => ({ ts: t0 + i * 8 * MIN, battery: 90 - Math.floor((i * 8) / 60), charging: false }));
+  const profile = learnDrain(null, history, 600);
+  assert.ok(profile[600] > 0.8 && profile[600] < 1.2, `aprendió ${profile[600]}`);
+  const e = estimateBattery([{ ts: t0, battery: 50 }], { intervalSec: 600, profile });
+  assert.equal(e.method, "típico");
+  assert.equal(e.ratePerHour, profile[600]);
+  assert.equal(e.approxInterval, null);
+});
+
+test("duración: después de desconectar el cargador no cuenta los primeros 10 min", () => {
+  const history = [
+    { ts: t0, battery: 100, charging: true },
+    { ts: t0 + 8 * MIN, battery: 100, charging: false }, // voltaje inflado
+    { ts: t0 + 16 * MIN, battery: 92, charging: false },
+    ...Array.from({ length: 8 }, (_, i) => ({ ts: t0 + (24 + i * 8) * MIN, battery: 92 - Math.floor(((i + 1) * 8) / 30), charging: false })),
+  ];
+  const e = estimateBattery(history, { intervalSec: 60 });
+  assert.equal(e.ready, true);
+  assert.ok(e.ratePerHour < 4, `no debe contar la caída de 100 a 92: ${e.ratePerHour}`);
 });
 
 test("duración: cargando usa solo el tramo de carga y calcula cuándo se llena", () => {
@@ -102,7 +128,7 @@ test("sesión: guarda el historial, alerta batería baja y avisa si se apaga sin
     assert.equal(d.battery, 8);
     assert.equal(d.charging, false);
     assert.deepEqual(d.alerts.map((a) => a.text), ["Batería baja: 8 %"]);
-    assert.equal(d.batteryEstimate.ready, false);
+    assert.equal(d.batteryEstimate.method, "típico"); // da número desde la primera lectura
     assert.equal(d.batteryHistory, undefined); // el historial completo no sale en la lista
 
     session.onClose();
