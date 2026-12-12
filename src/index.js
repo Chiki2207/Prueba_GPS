@@ -8,6 +8,7 @@ import { startXexunTcpServer } from "./tcpXexun.js";
 import { GpsStore } from "./store.js";
 import { createGeolocator } from "./geolocate.js";
 import { createPanelRouter } from "./panel.js";
+import { PlaceBook } from "./places.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,11 +19,14 @@ try {
   // sin .env: el panel queda desactivado hasta configurarlo
 }
 
-const store = new GpsStore({ dir: process.env.GPS_DATA_DIR || path.join(ROOT, "data") }).load();
+const DATA_DIR = process.env.GPS_DATA_DIR || path.join(ROOT, "data");
+const store = new GpsStore({ dir: DATA_DIR }).load();
+const places = new PlaceBook({ dir: DATA_DIR }).load();
 const geolocator = createGeolocator();
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
     store.flush();
+    places.flush();
     process.exit(0);
   });
 }
@@ -179,7 +183,7 @@ app.post("/api/position", (req, res) => {
 });
 
 // Panel web del GPS: /panel (mapa, recorrido, batería, estado) y /api/gps/* — con usuario y contraseña.
-app.use(createPanelRouter({ store, geolocatorName: geolocator.provider }));
+app.use(createPanelRouter({ store, places, geolocatorName: geolocator.provider }));
 
 app.use((req, res) => {
   res.status(404).json({ error: "Not found" });
@@ -193,7 +197,7 @@ if (TCP_PORT > 0 && TCP_PORT === PORT) {
 }
 
 if (TCP_PORT > 0) {
-  startXexunTcpServer(TCP_PORT, { sendAck: tcpSendAck, store, geolocator });
+  startXexunTcpServer(TCP_PORT, { sendAck: tcpSendAck, store, geolocator, places });
 } else {
   console.log("[TCP-Xexun] desactivado (TCP_PORT=0)");
 }

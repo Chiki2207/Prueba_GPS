@@ -156,9 +156,11 @@ export class GpsStore {
 
   listDevices() {
     return [...this.devices.values()]
-      .map((d) => ({
+      .map(({ lastWifiScan, ...d }) => ({
         ...d,
         iccid: d.iccid ? `…${String(d.iccid).slice(-4)}` : undefined,
+        // Las MAC de las redes no salen del servidor; solo cuántas vio y cuándo.
+        lastWifiScan: lastWifiScan ? { ts: lastWifiScan.ts, wifiCount: lastWifiScan.wifi?.length ?? 0 } : undefined,
         positionsStored: this.positions.get(d.imei)?.length ?? 0,
       }))
       .sort((a, b) => (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0));

@@ -48,10 +48,40 @@ export function createPanelAuth({ getCredentials = () => ({ user: process.env.GP
   };
 }
 
+const SCAN_MAX_AGE_MS = 15 * 60_000;
+
 /** Rutas del panel: /panel (página) y /api/gps/* (datos). */
-export function createPanelRouter({ store, geolocatorName = "?", auth = createPanelAuth() }) {
+export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth() }) {
   const router = express.Router();
   router.use(["/panel", "/api/gps"], auth);
+
+  router.get("/api/gps/places", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({ ok: true, places: places?.listPlaces() ?? [] });
+  });
+
+  // Marca un lugar con las redes WiFi que el GPS reportó hace poco y el punto elegido en el mapa.
+  router.post("/api/gps/devices/:imei/places", express.json({ limit: "10kb" }), (req, res) => {
+    if (!places) return res.status(503).json({ ok: false, error: "Lugares desactivados" });
+    const { name, lat, lon } = req.body ?? {};
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      return res.status(400).json({ ok: false, error: "Coordenadas inválidas" });
+    }
+    const scan = store.devices.get(req.params.imei)?.lastWifiScan;
+    if (!scan?.wifi?.length || Date.now() - scan.ts > SCAN_MAX_AGE_MS) {
+      return res.status(409).json({
+        ok: false,
+        error: "El GPS no ha reportado redes WiFi en los últimos 15 minutos. Espera el siguiente reporte con el GPS en el lugar.",
+      });
+    }
+    const place = places.addPlace({ name: name || "Casa", lat, lon, macs: scan.wifi.map((a) => a.mac) });
+    res.json({ ok: true, place: { ...place, macs: undefined, wifiCount: place.macs.length } });
+  });
+
+  router.delete("/api/gps/places/:id", (req, res) => {
+    if (!places?.removePlace(req.params.id)) return res.status(404).json({ ok: false, error: "Lugar no encontrado" });
+    res.json({ ok: true });
+  });
 
   router.get("/panel", (req, res) => {
     res.set("Cache-Control", "no-store");

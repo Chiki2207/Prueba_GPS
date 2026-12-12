@@ -326,12 +326,46 @@ export function createTopinSession(socket, id, options = {}) {
   const logError = options.logError ?? console.error;
   const store = options.store ?? null;
   const geolocator = options.geolocator ?? null;
+  const places = options.places ?? null;
+  const LEARN_WINDOW_MS = 2 * 60_000;
   let buffer = Buffer.alloc(0);
   let imei = null;
 
+  /** Aprende redes WiFi si hay un punto GPS bueno y quieto cerca en el tiempo. */
+  function maybeLearn(gps, scan) {
+    if (!places || !gps || !scan?.wifi?.length) return;
+    if (gps.source !== "gps" || gps.valid === false) return;
+    if (Math.abs((gps.receivedAt ?? 0) - scan.ts) > LEARN_WINDOW_MS) return;
+    if ((gps.speedKmh ?? 0) > 5) return;
+    if (gps.satellites != null && gps.satellites < 4) return;
+    places.learn(scan.wifi.map((a) => a.mac), gps.lat, gps.lon);
+    log(`[LUGARES] ${id} | imei=${imei} | aprendidas ${scan.wifi.length} redes WiFi en el último punto GPS`);
+  }
+
   function saveFromWifi(w, type) {
-    if (!store || !imei || !geolocator) return;
+    if (!store || !imei) return;
     const deviceImei = imei;
+    const scan = { ts: Date.now(), wifi: w.wifi };
+    if (w.wifi.length) {
+      store.updateDevice(deviceImei, { lastWifiScan: scan });
+      maybeLearn(store.devices.get(deviceImei)?.lastGpsPosition, scan);
+    }
+
+    const ts = Number.isNaN(w.timestampMs) ? Date.now() : w.timestampMs;
+    const common = { ts, stored: type === 0x17 || type === 0x19, wifiCount: w.wifi.length, cellCount: w.cells.length };
+
+    // 1) Datos propios: lugares marcados y redes aprendidas (gratis, no sale nada del servidor).
+    const own = places?.locate(w.wifi);
+    if (own) {
+      store.addPosition(deviceImei, { ...common, lat: own.lat, lon: own.lon, accuracyM: own.accuracyM, source: own.source, provider: own.provider, placeName: own.placeName });
+      log(
+        `[GPS-TOPIN] ${id} | imei=${deviceImei} | ${own.placeName ? `en "${own.placeName}"` : "aprox por redes aprendidas"} | lat=${own.lat.toFixed(6)} lon=${own.lon.toFixed(6)} | ±${own.accuracyM}m | ${own.matches} redes reconocidas`,
+      );
+      return;
+    }
+
+    // 2) Proveedor externo (Google si hay clave; si no, BeaconDB).
+    if (!geolocator) return;
     geolocator
       .locate(w)
       .then((r) => {
@@ -340,17 +374,7 @@ export function createTopinSession(socket, id, options = {}) {
           return;
         }
         const source = r.usedWifi ? "wifi" : "lbs";
-        store.addPosition(deviceImei, {
-          ts: Number.isNaN(w.timestampMs) ? Date.now() : w.timestampMs,
-          lat: r.lat,
-          lon: r.lon,
-          accuracyM: r.accuracyM,
-          source,
-          provider: r.provider,
-          stored: type === 0x17 || type === 0x19,
-          wifiCount: w.wifi.length,
-          cellCount: w.cells.length,
-        });
+        store.addPosition(deviceImei, { ...common, lat: r.lat, lon: r.lon, accuracyM: r.accuracyM, source, provider: r.provider });
         log(
           `[GPS-TOPIN] ${id} | imei=${deviceImei} | aprox por ${source === "wifi" ? "WiFi" : "antenas"} | lat=${r.lat.toFixed(6)} lon=${r.lon.toFixed(6)} | ±${r.accuracyM}m | ${r.provider}${r.cached ? " (caché)" : ""} | mapa=https://maps.google.com/?q=${r.lat.toFixed(6)},${r.lon.toFixed(6)}`,
         );
@@ -361,7 +385,7 @@ export function createTopinSession(socket, id, options = {}) {
   function saveGps(g, type, valid) {
     if (!store || !imei || g.error) return;
     if (!valid && g.lat === 0 && g.lon === 0) return;
-    store.addPosition(imei, {
+    const saved = store.addPosition(imei, {
       ts: g.timestampMs,
       lat: g.lat,
       lon: g.lon,
@@ -374,6 +398,8 @@ export function createTopinSession(socket, id, options = {}) {
       stored: type === 0x11 || type === 0x09,
       alarms: g.alarms?.length ? g.alarms : undefined,
     });
+    // Si hace poco reportó redes WiFi, aprenderlas en este punto GPS.
+    if (valid && !saved.stored) maybeLearn(saved, store.devices.get(imei)?.lastWifiScan);
   }
 
   function send(out, label) {

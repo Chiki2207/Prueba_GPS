@@ -68,6 +68,13 @@
     .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--dark-gray); }
     .legend span { display: inline-flex; align-items: center; gap: 5px; }
     .legend i { width: 10px; height: 10px; border-radius: 5px; display: inline-block; }
+    .btn-outline { width: 100%; margin-top: 10px; padding: 9px; border-radius: 10px; border: 1.5px solid var(--success); background: var(--white); color: #2e7d32; font-weight: 600; cursor: pointer; }
+    .btn-outline.active { background: var(--success); color: var(--white); }
+    .place-item { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed #eceff1; font-size: 13.5px; }
+    .place-item:last-child { border-bottom: 0; }
+    .place-item button { margin-left: auto; border: 0; background: none; color: var(--accent); cursor: pointer; font-size: 12.5px; }
+    .marking #map { cursor: crosshair; }
+    .hint { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #e8f6e9; color: #2e7d32; font-size: 12.5px; }
 
     /* Marcador estilo app: círculo de 40 px con borde blanco y "colita" girada 45°. */
     .pet-marker { display: flex; flex-direction: column; align-items: center; }
@@ -117,6 +124,15 @@
           <span><i style="background:var(--primary)"></i>GPS</span>
           <span><i style="background:var(--secondary)"></i>WiFi (aprox.)</span>
           <span><i style="background:var(--dark-gray)"></i>Antenas (aprox.)</span>
+          <span><i style="background:var(--success)"></i>Lugar conocido</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Lugares conocidos</h2>
+        <div id="placesList"><div class="empty">Todavía no hay lugares</div></div>
+        <button class="btn-outline" id="markPlace">Marcar dónde está ahora</button>
+        <div class="hint" id="markHint" style="display:none">
+          Con el GPS <b>en ese lugar</b>, haz clic en el mapa en el punto exacto donde está. Se guardan las redes WiFi que reportó en los últimos 15 minutos.
         </div>
       </div>
       <div class="card"><h2>Últimos puntos</h2><ul class="points" id="points"><li class="empty">Sin puntos</li></ul></div>
@@ -128,11 +144,12 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
     const TZ = "America/Bogota";
-    const COLORS = { gps: "#00BFFF", wifi: "#FF4D00", lbs: "#6C757D" };
-    const SOURCE_LABEL = { gps: "GPS (satélites)", wifi: "WiFi (aproximada)", lbs: "Antenas (aproximada)" };
+    const COLORS = { gps: "#00BFFF", wifi: "#FF4D00", lbs: "#6C757D", place: "#4CAF50" };
+    const SOURCE_LABEL = { gps: "GPS (satélites)", wifi: "WiFi (aproximada)", lbs: "Antenas (aproximada)", place: "Lugar conocido" };
     const REFRESH_MS = 15000;
 
-    const state = { devices: [], imei: null, hours: 24, approx: true, follow: true, track: [], fitPending: true };
+    const state = { devices: [], imei: null, hours: 24, approx: true, follow: true, track: [], fitPending: true, places: [], marking: false };
+    const sourceText = (p) => (p.source === "place" && p.placeName ? `En "${p.placeName}"` : SOURCE_LABEL[p.source] ?? p.source);
 
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
     const fmtTime = (ms) => (ms ? new Date(ms).toLocaleString("es-CO", { timeZone: TZ, dateStyle: "short", timeStyle: "medium" }) : "—");
@@ -160,6 +177,7 @@
     };
     base.Mapa.addTo(map);
     L.control.layers(base, null, { position: "topright" }).addTo(map);
+    const placesLayer = L.layerGroup().addTo(map);
     const trackLayer = L.layerGroup().addTo(map);
     const lastLayer = L.layerGroup().addTo(map);
 
@@ -176,9 +194,10 @@
 
     function popupHtml(p) {
       const lines = [
-        `<b>${esc(SOURCE_LABEL[p.source] ?? p.source)}</b>`,
+        `<b>${esc(sourceText(p))}</b>`,
         `Hora: ${esc(fmtTime(p.ts))}`,
         p.accuracyM ? `Precisión: ±${esc(p.accuracyM)} m` : "",
+        p.provider ? `Fuente: ${esc(p.provider)}` : "",
         p.speedKmh != null ? `Velocidad: ${esc(p.speedKmh)} km/h` : "",
         p.satellites != null ? `Satélites: ${esc(p.satellites)}` : "",
         p.stored ? "Guardado sin señal y enviado después" : "",
@@ -233,12 +252,14 @@
           <div class="stat"><div class="label">Señal celular</div><div class="value">${d.signal != null ? esc(d.signal) : "—"}</div></div>
           <div class="stat"><div class="label">Reporta cada</div><div class="value">${esc(interval)}</div></div>
         </div>
+        ${d.lastWifiScan ? `<div class="row" style="margin-top:8px"><span>Último escaneo WiFi</span><span>${esc(d.lastWifiScan.wifiCount)} redes · ${esc(ago(d.lastWifiScan.ts))}</span></div>` : ""}
         ${d.lastAlarms?.length ? `<div class="row" style="margin-top:8px"><span>Última alarma</span><span style="color:var(--accent);font-weight:600">${esc(d.lastAlarms.join(", "))} · ${esc(ago(d.lastAlarmAt))}</span></div>` : ""}`;
 
       const p = d.lastPosition;
       document.getElementById("locationCard").innerHTML = p
         ? `<h2>Última ubicación</h2>
-          <div class="source"><span class="sw" style="background:${COLORS[p.source] ?? "#999"}"></span>${esc(SOURCE_LABEL[p.source] ?? p.source)}</div>
+          <div class="source"><span class="sw" style="background:${COLORS[p.source] ?? "#999"}"></span>${esc(sourceText(p))}</div>
+          ${p.provider ? `<div class="muted" style="margin-bottom:4px">Fuente: ${esc(p.provider)}</div>` : ""}
           <div class="row"><span>Hora del punto</span><span>${esc(fmtTime(p.ts))}</span></div>
           <div class="row"><span>Hace</span><span>${esc(ago(p.ts))}</span></div>
           ${p.accuracyM ? `<div class="row"><span>Precisión</span><span>±${esc(p.accuracyM)} m</span></div>` : ""}
@@ -319,8 +340,64 @@
       });
     }
 
+    const HOUSE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="#fff"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>';
+    function renderPlaces() {
+      placesLayer.clearLayers();
+      for (const pl of state.places) {
+        L.marker([pl.lat, pl.lon], {
+          icon: L.divIcon({
+            className: "",
+            html: `<div style="width:26px;height:26px;border-radius:13px;background:var(--success);border:2px solid #fff;display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.25)">${HOUSE}</div>`,
+            iconSize: [26, 26],
+            iconAnchor: [13, 13],
+          }),
+        })
+          .bindTooltip(esc(pl.name), { direction: "top", offset: [0, -12] })
+          .addTo(placesLayer);
+      }
+      const box = document.getElementById("placesList");
+      box.innerHTML = state.places.length
+        ? state.places.map((pl) => `<div class="place-item"><span style="color:var(--success)">●</span><b>${esc(pl.name)}</b><span class="muted">${esc(pl.wifiCount)} redes</span><button data-id="${esc(pl.id)}">Borrar</button></div>`).join("")
+        : '<div class="empty">Todavía no hay lugares</div>';
+      box.querySelectorAll("button[data-id]").forEach((b) =>
+        b.addEventListener("click", async () => {
+          const pl = state.places.find((x) => x.id === b.dataset.id);
+          if (!confirm(`¿Borrar el lugar "${pl?.name}"?`)) return;
+          await fetch(`/api/gps/places/${encodeURIComponent(b.dataset.id)}`, { method: "DELETE", credentials: "same-origin" });
+          refresh();
+        }),
+      );
+    }
+
+    function setMarking(on) {
+      state.marking = on;
+      document.body.classList.toggle("marking", on);
+      const btn = document.getElementById("markPlace");
+      btn.classList.toggle("active", on);
+      btn.textContent = on ? "Cancelar" : "Marcar dónde está ahora";
+      document.getElementById("markHint").style.display = on ? "block" : "none";
+    }
+
+    map.on("click", async (e) => {
+      if (!state.marking || !state.imei) return;
+      const name = prompt("Nombre del lugar (por ejemplo: Casa, Finca, Veterinaria):", "Casa");
+      if (name === null) return;
+      setMarking(false);
+      const res = await fetch(`/api/gps/devices/${encodeURIComponent(state.imei)}/places`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, lat: e.latlng.lat, lon: e.latlng.lng }),
+      });
+      const j = await res.json().catch(() => ({}));
+      alert(res.ok ? `Listo: "${j.place.name}" guardado con ${j.place.wifiCount} redes WiFi. Cuando el GPS las vuelva a ver, aparecerá en ese lugar.` : j.error ?? `Error ${res.status}`);
+      refresh();
+    });
+
     async function refresh() {
       try {
+        state.places = (await getJson("/api/gps/places")).places;
+        renderPlaces();
         const data = await getJson("/api/gps/devices");
         state.devices = data.devices;
         if (!state.imei && state.devices.length) state.imei = state.devices[0].imei;
@@ -357,6 +434,8 @@
       refresh();
     });
     document.getElementById("follow").addEventListener("change", (e) => (state.follow = e.target.checked));
+    document.getElementById("markPlace").addEventListener("click", () => setMarking(!state.marking));
+    document.addEventListener("keydown", (e) => e.key === "Escape" && setMarking(false));
 
     refresh();
     setInterval(refresh, REFRESH_MS);
