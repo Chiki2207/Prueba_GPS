@@ -1,12 +1,13 @@
 {
   "name": "gps-receiver",
   "version": "1.0.0",
-  "description": "Backend Node para recibir coordenadas GPS (Xexun PO2 y pruebas HTTP)",
+  "description": "Backend Node para recibir coordenadas GPS (Xexun PO2, JT808/Topin y pruebas HTTP)",
   "main": "src/index.js",
   "type": "module",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"

@@ -1,5 +1,6 @@
 import net from "node:net";
 import { decodePacket, splitPackets, hasTrustworthyGps } from "./xexunDecoder.js";
+import { createJt808Session } from "./jt808.js";
 
 /**
  * Rastreadores Xexun (PO2, etc.): muchos hablan por TCP con tramas 0xFA 0xAF, no por HTTP.
@@ -102,10 +103,26 @@ export function startXexunTcpServer(port, options = {}) {
   const server = net.createServer((socket) => {
     const id = `${socket.remoteAddress ?? "?"}:${socket.remotePort ?? "?"}`;
     let totalBytes = 0;
+    // El protocolo se decide con el primer paquete: 0x7E = JT808 (Topin y similares), lo demás = Xexun.
+    let jt808 = null;
+    let protocolChosen = false;
     console.log(`[TCP-Xexun] conexión ${id}`);
 
     socket.on("data", (chunk) => {
       totalBytes += chunk.length;
+      if (!protocolChosen) {
+        protocolChosen = true;
+        if (chunk[0] === 0x7e) {
+          console.log(`[TCP] ${id} | protocolo JT808 detectado (trama 7E)`);
+          jt808 = createJt808Session(socket, id);
+        }
+      }
+      if (jt808) {
+        // JT808 responde con sus propias tramas; no se manda el byte 0x00 de Xexun.
+        jt808.onData(chunk);
+        return;
+      }
+
       const len = chunk.length;
       const head = len >= 2 && chunk[0] === 0xfa && chunk[1] === 0xaf;
       console.log(
@@ -153,7 +170,8 @@ export function startXexunTcpServer(port, options = {}) {
           `[TCP-Xexun] cierre ${id} | sin datos (0 bytes) — suele ser sondeo de red o cliente que no mandó carga; no es todavía una trama del GPS`,
         );
       } else {
-        console.log(`[TCP-Xexun] cierre ${id} | total recibido ${totalBytes} bytes`);
+        const tag = jt808 ? "[JT808]" : "[TCP-Xexun]";
+        console.log(`${tag} cierre ${id} | total recibido ${totalBytes} bytes`);
       }
     });
   });
