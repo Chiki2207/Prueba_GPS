@@ -670,13 +670,18 @@
       document.getElementById("askBattery").addEventListener("click", askBattery);
     }
     // "Pedir batería ahora": el GPS se reconecta y al entrar manda su estado (tarda unos segundos).
-    const asking = () => Boolean(state.askedAt && Date.now() - state.askedAt < 60000);
+    // askedAt = hora del servidor (para comparar con lo que llega); askedLocal = hora de este PC
+    // (solo para el tope de espera). Así no importa si el reloj del PC está adelantado.
+    const asking = () => Boolean(state.askedLocal && Date.now() - state.askedLocal < 90000);
     async function askBattery() {
       const d = currentDevice();
       if (!d || asking()) return;
       const res = await fetch(`/api/gps/devices/${encodeURIComponent(d.imei)}/refresh`, { method: "POST", credentials: "same-origin" });
       const j = await res.json().catch(() => ({}));
-      if (res.ok) state.askedAt = Date.now();
+      if (res.ok) {
+        state.askedAt = j.requestedAt ?? Date.now();
+        state.askedLocal = Date.now();
+      }
       else showToast({ level: "warning", type: "ask", ts: Date.now(), text: res.status === 429 ? `Espera ${j.retryInSec ?? 60} s` : j.error ?? `Error ${res.status}` });
       renderAll();
     }
@@ -815,13 +820,13 @@
         showToast({ level: "warning", type: "cmd", ts: Date.now(), text: res.status === 429 ? "Espera un momento" : j.error ?? `Error ${res.status}` });
         return false;
       }
-      return true;
+      return j;
     }
     function renderControl(d) {
       // ¿Está sonando? Lo dice el servidor (último comando de buscar), así sirve aunque se recargue.
       const lastFind = [...(d.commands ?? [])].reverse().find((c) => c.name === "findOn" || c.name === "findOff");
       const finding = lastFind?.name === "findOn" && Date.now() - lastFind.ts < 65000;
-      const locating = state.locateAt && Date.now() - state.locateAt < 75000;
+      const locating = state.locateLocal && Date.now() - state.locateLocal < 75000;
       document.getElementById("controlCard").innerHTML = `
         <div class="card-title"><span class="bubble">${ic("tune", 17)}</span>Control</div>
         <div class="actions">
@@ -831,7 +836,11 @@
         </div>`;
       document.getElementById("cmdLocate").addEventListener("click", async () => {
         if (locating) return;
-        if (await sendCmd("locate")) state.locateAt = Date.now();
+        const j = await sendCmd("locate");
+        if (j) {
+          state.locateAt = j.sentAt ?? Date.now();
+          state.locateLocal = Date.now();
+        }
         renderAll();
       });
       document.getElementById("cmdFind").addEventListener("click", async () => {
@@ -1128,11 +1137,22 @@
         const d = currentDevice();
         if (d && state.locateAt && (d.lastPosition?.receivedAt ?? 0) > state.locateAt + 1000) {
           state.locateAt = null;
+          state.locateLocal = null;
           showToast({ level: "info", type: "cmd", ts: Date.now(), text: `Ubicación nueva: ${srcText(d.bestPosition ?? d.lastPosition)}` });
         }
         if (d && state.askedAt && d.statusAt > state.askedAt) {
           state.askedAt = null;
+          state.askedLocal = null;
           showToast({ level: "info", type: "battery_full", ts: Date.now(), text: `Batería: ${d.battery} %` });
+        } else if (state.askedLocal && !asking()) {
+          state.askedAt = null;
+          state.askedLocal = null;
+          showToast({ level: "warning", type: "cmd", ts: Date.now(), text: "El GPS no respondió. Intenta de nuevo" });
+        }
+        if (state.locateLocal && Date.now() - state.locateLocal >= 75000) {
+          state.locateAt = null;
+          state.locateLocal = null;
+          showToast({ level: "warning", type: "cmd", ts: Date.now(), text: "No llegó ubicación nueva. Intenta de nuevo" });
         }
         if (d) {
           const [t, b] = await Promise.all([
