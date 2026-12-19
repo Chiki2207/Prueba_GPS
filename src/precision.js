@@ -63,7 +63,7 @@ export function restingFix(points, { now = Date.now(), windowMs = 10 * 60_000, m
 export function bestPosition(device, recentPoints = [], now = Date.now()) {
   const last = device?.lastPosition ?? null;
   const gps = device?.lastGpsPosition ?? null;
-  const gpsFresh = gps && now - gps.ts <= GPS_FRESH_MS;
+  const gpsFresh = gps && now - gps.ts <= GPS_FRESH_MS && gps.ts <= now + 60_000;
   if (gpsFresh) {
     const fix = restingFix(recentPoints, { now });
     if (fix) return fix;

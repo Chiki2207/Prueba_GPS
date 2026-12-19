@@ -52,7 +52,7 @@ export function createPanelAuth({ getCredentials = () => ({ user: process.env.GP
 const SCAN_MAX_AGE_MS = 15 * 60_000;
 
 /** Rutas del panel: /panel (página) y /api/gps/* (datos). */
-export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null, geolocator = null }) {
+export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null, geolocator = null, sendCommand = null }) {
   const router = express.Router();
   router.use(["/panel", "/api/gps"], auth);
 
@@ -150,6 +150,31 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
     const closed = refreshDevice(req.params.imei);
     console.log(`[PANEL] batería pedida para ${req.params.imei.slice(-6)} (reconexión, ${closed} conexión/es)`);
     res.json({ ok: true, closed, requestedAt: Date.now() });
+  });
+
+  // Comandos al GPS por internet (sin SMS). Solo los de esta lista; valores revisados en topin.js.
+  const COMMANDS = new Set(["locate", "findOn", "findOff", "locationInterval", "statusInterval", "restart"]);
+  const lastCommand = new Map();
+  router.post("/api/gps/devices/:imei/command", express.json({ limit: "2kb" }), (req, res) => {
+    const d = store.devices.get(req.params.imei);
+    if (!d) return res.status(404).json({ ok: false, error: "GPS no encontrado" });
+    if (!sendCommand) return res.status(503).json({ ok: false, error: "No disponible" });
+    const { name, value } = req.body ?? {};
+    if (!COMMANDS.has(name)) return res.status(400).json({ ok: false, error: "Comando no permitido" });
+    if (value != null && !Number.isInteger(value)) return res.status(400).json({ ok: false, error: "Valor inválido" });
+    if (!d.connected) return res.status(409).json({ ok: false, error: "El GPS no está conectado" });
+    const waitMs = (lastCommand.get(req.params.imei) ?? 0) + 3000 - Date.now();
+    if (waitMs > 0) return res.status(429).json({ ok: false, error: "Espera un momento", retryInSec: Math.ceil(waitMs / 1000) });
+    let result;
+    try {
+      result = sendCommand(req.params.imei, name, value);
+    } catch (e) {
+      return res.status(400).json({ ok: false, error: e.message });
+    }
+    lastCommand.set(req.params.imei, Date.now());
+    if (!result.sent) return res.status(409).json({ ok: false, error: "El GPS no está conectado" });
+    store.noteCommand?.(req.params.imei, { name, value: value ?? null, label: result.label });
+    res.json({ ok: true, ...result, sentAt: Date.now() });
   });
 
   // Lecturas de batería para la gráfica del panel.

@@ -6,6 +6,10 @@ import { bestPosition } from "./precision.js";
 
 const DAY_MS = 86_400_000;
 const MAX_ALERTS = 50;
+// Un punto con fecha más de 10 min en el futuro trae el reloj del GPS dañado (se vio uno de 2036
+// entre los puntos guardados que mandó al reconectarse): se descarta para que no quede "último".
+const FUTURE_MS = 10 * 60_000;
+const futureDated = (p) => Boolean(p) && p.ts > (p.receivedAt ?? Date.now()) + FUTURE_MS;
 
 /**
  * Estado de cada GPS y su recorrido, guardado en archivos del propio proyecto de prueba:
@@ -61,7 +65,7 @@ export class GpsStore {
         if (!line.trim()) continue;
         try {
           const p = JSON.parse(line);
-          if ((p.receivedAt ?? 0) < cutoff) {
+          if ((p.receivedAt ?? 0) < cutoff || futureDated(p)) {
             dropped++;
             continue;
           }
@@ -73,7 +77,25 @@ export class GpsStore {
       }
       if (dropped) fs.writeFileSync(this.positionsFile, kept.length ? `${kept.join("\n")}\n` : "");
     }
+    for (const d of this.devices.values()) this.#repairLast(d);
     return this;
+  }
+
+  /** Si la última ubicación guardada tiene fecha imposible, la recalcula con los puntos buenos. */
+  #repairLast(d) {
+    if (!futureDated(d.lastPosition) && !futureDated(d.lastGpsPosition)) return;
+    let last = null;
+    let lastGps = null;
+    for (const p of this.positions.get(d.imei) ?? []) {
+      if (futureDated(p)) continue;
+      if (!last || p.ts >= last.ts) last = p;
+      if (p.source === "gps" && p.valid !== false && (!lastGps || p.ts >= lastGps.ts)) lastGps = p;
+    }
+    if (last) d.lastPosition = last;
+    else delete d.lastPosition;
+    if (lastGps) d.lastGpsPosition = lastGps;
+    else delete d.lastGpsPosition;
+    console.log(`[GPS-STORE] imei=${d.imei} | última ubicación con fecha imposible corregida`);
   }
 
   #pushMemory(p) {
@@ -162,6 +184,10 @@ export class GpsStore {
   addPosition(imei, pos) {
     const p = { imei, receivedAt: Date.now(), ...pos };
     if (!Number.isFinite(p.ts)) p.ts = p.receivedAt;
+    if (futureDated(p)) {
+      console.log(`[GPS-STORE] imei=${imei} | punto descartado: fecha imposible (${new Date(p.ts).toISOString()})`);
+      return null;
+    }
     this.#pushMemory(p);
     if (this.persist) {
       fs.mkdirSync(this.dir, { recursive: true });
@@ -204,6 +230,31 @@ export class GpsStore {
     if (!sample.charging) d.batteryProfile = learnDrain(d.batteryProfile, d.batteryHistory, d.intervalSec);
     this.#changed(imei);
     return alerts.map((a) => this.addAlert(imei, a));
+  }
+
+  /**
+   * El GPS avisó que conectaron o desconectaron el cargador (mensajes 0x82/0x83). Se guarda como
+   * una lectura más (con el último porcentaje conocido) para que salga la alerta al instante.
+   */
+  setCharging(imei, charging) {
+    const d = this.#device(imei);
+    if (d.charging === charging) return [];
+    d.charging = charging;
+    d.chargingAt = Date.now();
+    if (Number.isFinite(d.battery)) return this.recordBattery(imei, { battery: d.battery, charging });
+    this.#changed(imei);
+    return [];
+  }
+
+  /** Comando mandado desde el panel (no cuenta como mensaje del GPS). Guarda los últimos 20. */
+  noteCommand(imei, command) {
+    const d = this.#device(imei);
+    const c = { ts: Date.now(), ...command };
+    d.commands = [...(d.commands ?? []), c].slice(-20);
+    if (command.name === "locationInterval") d.requestedLocationIntervalSec = command.value;
+    if (command.name === "statusInterval") d.requestedStatusIntervalMin = command.value;
+    this.#changed(imei);
+    return c;
   }
 
   /** El GPS marcó "batería baja" en un reporte de ubicación (llega cada minuto, antes que el estado). */

@@ -242,3 +242,32 @@ test("panel: avisos en vivo y pedir batería (máximo una vez por minuto)", asyn
     server.close();
   }
 });
+
+test("almacén: un punto con fecha imposible (2036) no queda como última ubicación, y se repara al cargar", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gps-futuro-"));
+  const origLog = console.log;
+  console.log = () => {};
+  try {
+    const s = new GpsStore({ dir });
+    s.addPosition("888", { ts: Date.now() - 60_000, lat: 4.65, lon: -74.1, source: "gps" });
+    assert.equal(s.addPosition("888", { ts: Date.UTC(2036, 7, 16), lat: 4.7, lon: -74.2, source: "gps", stored: true }), null);
+    assert.equal(s.devices.get("888").lastPosition.lat, 4.65);
+    assert.equal(s.getTrack("888").length, 1);
+
+    // Datos viejos ya dañados en disco: al arrancar se limpian y se recalcula la última.
+    s.flush();
+    const bad = { imei: "888", receivedAt: Date.now(), ts: Date.UTC(2036, 7, 16), lat: 4.7, lon: -74.2, source: "gps" };
+    fs.appendFileSync(path.join(dir, "positions.jsonl"), JSON.stringify(bad) + "\n");
+    const devs = JSON.parse(fs.readFileSync(path.join(dir, "devices.json"), "utf8"));
+    devs[0].lastPosition = bad;
+    devs[0].lastGpsPosition = bad;
+    fs.writeFileSync(path.join(dir, "devices.json"), JSON.stringify(devs));
+    const again = new GpsStore({ dir }).load();
+    assert.equal(again.devices.get("888").lastPosition.lat, 4.65);
+    assert.equal(again.devices.get("888").lastGpsPosition.lat, 4.65);
+    assert.equal(again.getTrack("888").length, 1);
+  } finally {
+    console.log = origLog;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

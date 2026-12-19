@@ -31,11 +31,19 @@ export const TOPIN_TYPES = {
   0x1a: "WiFi + antenas (formato 2)",
   0x30: "pide hora",
   0x41: "número SOS",
+  0x48: "reiniciar",
+  0x49: "buscar (sonar)",
   0x57: "sincronización (vacío)",
   0x69: "WiFi",
+  0x80: "ubicar ahora",
+  0x81: "carga completa",
+  0x82: "cargador conectado",
+  0x83: "cargador desconectado",
+  0x86: "exceso de velocidad",
   0x92: "vibración activada",
   0x93: "vibración desactivada",
   0x94: "alarma de vibración",
+  0x97: "intervalo de ubicación (servidor)",
   0x98: "intervalo de reporte",
   0x99: "alarma SOS",
   0xb3: "ICCID de la SIM",
@@ -327,6 +335,53 @@ export function parseFirmware(content) {
 const openSockets = new Map();
 const closedOnPurpose = new WeakSet();
 
+/**
+ * Comandos que el servidor le puede mandar al GPS por la misma conexión, sin SMS.
+ * Fuente: "ZhongXun Topin Locator Communication Protocol" (2017). Los que pueden dejar el equipo
+ * inservible (restaurar de fábrica 0x15, dejar de enviar datos 0x44) no están a propósito.
+ */
+export const TOPIN_COMMANDS = {
+  locate: { type: 0x80, label: "Ubicar ahora", build: () => Buffer.alloc(0) },
+  findOn: { type: 0x49, label: "Buscar (sonar)", build: () => Buffer.from([0x01]) },
+  findOff: { type: 0x49, label: "Dejar de buscar", build: () => Buffer.from([0x00]) },
+  locationInterval: {
+    type: 0x97,
+    label: "Intervalo de ubicación",
+    build(sec) {
+      if (!Number.isInteger(sec) || sec < 10 || sec > 7200) throw new Error("el intervalo de ubicación va de 10 a 7200 segundos");
+      const b = Buffer.alloc(2);
+      b.writeUInt16BE(sec);
+      return b;
+    },
+  },
+  statusInterval: {
+    type: 0x13,
+    label: "Intervalo de batería",
+    build(min) {
+      if (!Number.isInteger(min) || min < 1 || min > 60) throw new Error("el intervalo de batería va de 1 a 60 minutos");
+      return Buffer.from([min]);
+    },
+  },
+  restart: { type: 0x48, label: "Reiniciar", build: () => Buffer.alloc(0) },
+};
+
+/** Trama de un comando: 78 78 | largo (tipo + contenido) | tipo | contenido | 0D 0A. Falla si el valor no sirve. */
+export function buildTopinCommand(name, value) {
+  const cmd = TOPIN_COMMANDS[name];
+  if (!cmd) throw new Error(`comando desconocido: ${name}`);
+  const content = cmd.build(value);
+  return buildTopinResponse(1 + content.length, cmd.type, content);
+}
+
+/** Manda un comando a todas las conexiones abiertas de ese GPS. Devuelve cuántas y la trama. */
+export function sendTopinCommand(imei, name, value) {
+  const frame = buildTopinCommand(name, value);
+  const sockets = [...(openSockets.get(imei) ?? [])];
+  for (const socket of sockets) socket.write(frame);
+  console.log(`[TOPIN] → comando ${name}${value != null ? ` (${value})` : ""} | imei=${imei} | conexiones=${sockets.length} | hex=${frame.toString("hex")}`);
+  return { sent: sockets.length, hex: frame.toString("hex"), label: TOPIN_COMMANDS[name].label };
+}
+
 /** Cierra las conexiones de ese GPS para que se reconecte y mande el estado. Devuelve cuántas cerró. */
 export function reconnectTopin(imei) {
   const set = openSockets.get(imei);
@@ -432,6 +487,7 @@ export function createTopinSession(socket, id, options = {}) {
       stored: type === 0x11 || type === 0x09,
       alarms: g.alarms?.length ? g.alarms : undefined,
     });
+    if (!saved) return; // fecha imposible: descartado
     // Si hace poco reportó redes WiFi, aprenderlas en este punto GPS.
     if (valid && !saved.stored) maybeLearn(saved, store.devices.get(imei)?.lastWifiScan);
     if (!saved.stored) noteAlarms(g.alarms);
@@ -555,6 +611,18 @@ export function createTopinSession(socket, id, options = {}) {
       const seconds = f.content.readUInt16BE(0);
       log(`${base} | ${seconds} s`);
       if (store && imei) store.updateDevice(imei, { intervalSec: seconds, intervalAt: Date.now() });
+      // El documento pide devolverlo igual para que el GPS sepa que quedó sincronizado.
+      send(buildTopinResponse(3, 0x98, f.content.subarray(0, 2)), "0x98 confirmación");
+      return;
+    }
+
+    // Cargador: el GPS avisa al instante (no hay que esperar el estado de cada 8 min).
+    if (f.type === 0x82 || f.type === 0x83 || f.type === 0x81) {
+      log(base);
+      if (store && imei) {
+        if (f.type === 0x81) store.addAlert(imei, { type: "battery_full", level: "info", text: "Carga completa" });
+        else store.setCharging(imei, f.type === 0x82);
+      }
       return;
     }
 
