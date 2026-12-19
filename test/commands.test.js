@@ -123,3 +123,30 @@ test("confirmación: si el GPS devuelve el comando recién mandado no es una ala
     console.log = origLog;
   }
 });
+
+test("sonar: 'Detener' nunca espera y el servidor lo apaga solo si nadie lo detiene", async () => {
+  const store = new GpsStore({ persist: false });
+  store.setConnected("556", "c1", true, "c1");
+  const sent = [];
+  const sendCommand = (imei, name) => (sent.push(name), { sent: 1, hex: "x", label: name });
+  const app = express();
+  app.use(createPanelRouter({ store, geolocatorName: "x", auth: createPanelAuth({ getCredentials: () => ({ user: "a", pass: "b" }) }), sendCommand, findAutoOffMs: 80 }));
+  const server = app.listen(0);
+  await new Promise((r) => server.once("listening", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Authorization: `Basic ${Buffer.from("a:b").toString("base64")}`, "Content-Type": "application/json" };
+  const post = (name) => fetch(`${base}/api/gps/devices/556/command`, { method: "POST", headers, body: JSON.stringify({ name }) });
+  try {
+    assert.equal((await post("findOn")).status, 200);
+    assert.equal((await post("findOff")).status, 200); // enseguida, sin esperar 3 s
+    assert.equal((await post("locate")).status, 429); // los demás sí esperan
+    assert.deepEqual(sent, ["findOn", "findOff"]);
+    await new Promise((r) => setTimeout(r, 3100));
+    assert.equal((await post("findOn")).status, 200);
+    await new Promise((r) => setTimeout(r, 200)); // nadie lo detiene
+    assert.deepEqual(sent, ["findOn", "findOff", "findOn", "findOff"]);
+    assert.equal(store.listDevices()[0].commands.at(-1).label, "Dejar de buscar (automático)");
+  } finally {
+    server.close();
+  }
+});

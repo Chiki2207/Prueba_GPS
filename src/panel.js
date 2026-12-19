@@ -52,7 +52,7 @@ export function createPanelAuth({ getCredentials = () => ({ user: process.env.GP
 const SCAN_MAX_AGE_MS = 15 * 60_000;
 
 /** Rutas del panel: /panel (página) y /api/gps/* (datos). */
-export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null, geolocator = null, sendCommand = null }) {
+export function createPanelRouter({ store, places = null, geolocatorName = "?", auth = createPanelAuth(), refreshDevice = null, geolocator = null, sendCommand = null, findAutoOffMs = 60_000 }) {
   const router = express.Router();
   router.use(["/panel", "/api/gps"], auth);
 
@@ -155,6 +155,23 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
   // Comandos al GPS por internet (sin SMS). Solo los de esta lista; valores revisados en topin.js.
   const COMMANDS = new Set(["locate", "findOn", "findOff", "locationInterval", "statusInterval", "restart", "motionOn", "motionOff", "overspeed"]);
   const lastCommand = new Map();
+  // "Detener" y "apagar" nunca esperan: si no, el GPS se queda sonando.
+  const ALWAYS_ALLOWED = new Set(["findOff", "motionOff"]);
+  // Si nadie lo detiene, el servidor apaga el sonido solo (aunque se cierre el panel).
+  const findTimers = new Map();
+  function scheduleFindOff(imei) {
+    clearTimeout(findTimers.get(imei));
+    const timer = setTimeout(() => {
+      findTimers.delete(imei);
+      try {
+        if (store.devices.get(imei)?.connected && sendCommand(imei, "findOff").sent) {
+          store.noteCommand?.(imei, { name: "findOff", value: null, label: "Dejar de buscar (automático)" });
+        }
+      } catch {}
+    }, findAutoOffMs);
+    timer.unref?.();
+    findTimers.set(imei, timer);
+  }
   router.post("/api/gps/devices/:imei/command", express.json({ limit: "2kb" }), (req, res) => {
     const d = store.devices.get(req.params.imei);
     if (!d) return res.status(404).json({ ok: false, error: "GPS no encontrado" });
@@ -163,7 +180,7 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
     if (!COMMANDS.has(name)) return res.status(400).json({ ok: false, error: "Comando no permitido" });
     if (value != null && !Number.isInteger(value)) return res.status(400).json({ ok: false, error: "Valor inválido" });
     if (!d.connected) return res.status(409).json({ ok: false, error: "El GPS no está conectado" });
-    const waitMs = (lastCommand.get(req.params.imei) ?? 0) + 3000 - Date.now();
+    const waitMs = ALWAYS_ALLOWED.has(name) ? 0 : (lastCommand.get(req.params.imei) ?? 0) + 3000 - Date.now();
     if (waitMs > 0) return res.status(429).json({ ok: false, error: "Espera un momento", retryInSec: Math.ceil(waitMs / 1000) });
     let result;
     try {
@@ -174,6 +191,11 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
     lastCommand.set(req.params.imei, Date.now());
     if (!result.sent) return res.status(409).json({ ok: false, error: "El GPS no está conectado" });
     store.noteCommand?.(req.params.imei, { name, value: value ?? null, label: result.label });
+    if (name === "findOn") scheduleFindOff(req.params.imei);
+    if (name === "findOff") {
+      clearTimeout(findTimers.get(req.params.imei));
+      findTimers.delete(req.params.imei);
+    }
     res.json({ ok: true, ...result, sentAt: Date.now() });
   });
 

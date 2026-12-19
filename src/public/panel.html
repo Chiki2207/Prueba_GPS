@@ -818,7 +818,9 @@
       return true;
     }
     function renderControl(d) {
-      const finding = state.findUntil && Date.now() < state.findUntil;
+      // ¿Está sonando? Lo dice el servidor (último comando de buscar), así sirve aunque se recargue.
+      const lastFind = [...(d.commands ?? [])].reverse().find((c) => c.name === "findOn" || c.name === "findOff");
+      const finding = lastFind?.name === "findOn" && Date.now() - lastFind.ts < 65000;
       const locating = state.locateAt && Date.now() - state.locateAt < 75000;
       document.getElementById("controlCard").innerHTML = `
         <div class="card-title"><span class="bubble">${ic("tune", 17)}</span>Control</div>
@@ -833,16 +835,9 @@
         renderAll();
       });
       document.getElementById("cmdFind").addEventListener("click", async () => {
-        if (finding) {
-          await sendCmd("findOff");
-          state.findUntil = null;
-        } else if (await sendCmd("findOn")) {
-          state.findUntil = Date.now() + 60000;
-          clearTimeout(state.findTimer);
-          // Se apaga solo al minuto por si nadie lo detiene.
-          state.findTimer = setTimeout(() => { if (state.findUntil) { sendCmd("findOff"); state.findUntil = null; renderAll(); } }, 60000);
-        }
-        renderAll();
+        // Al minuto el servidor lo apaga solo.
+        await sendCmd(finding ? "findOff" : "findOn");
+        refresh();
       });
       document.getElementById("cmdBattery").addEventListener("click", askBattery);
     }
