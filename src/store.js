@@ -261,7 +261,10 @@ export class GpsStore {
     d.commands = [...(d.commands ?? []), c].slice(-20);
     if (command.name === "locationInterval") d.requestedLocationIntervalSec = command.value;
     if (command.name === "statusInterval") d.requestedStatusIntervalMin = command.value;
-    if (command.name === "motionOn") d.motionAlarm = true;
+    if (command.name === "motionOn") {
+      d.motionAlarm = true;
+      d.motionLevel = command.value ?? 1;
+    }
     if (command.name === "motionOff") d.motionAlarm = false;
     if (command.name === "overspeed") d.overspeedKmh = command.value;
     this.#changed(imei);

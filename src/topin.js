@@ -392,18 +392,35 @@ export function buildTopinCommand(name, value) {
   return buildTopinResponse(1 + content.length, cmd.type, content);
 }
 
-// Último comando por GPS: el equipo lo confirma devolviendo el mismo tipo (visto con 0x80 y 0x49).
+// Comandos mandados hace poco por GPS: el equipo los confirma devolviendo el mismo tipo
+// (visto con 0x80, 0x49 y 0x92). imei -> Map(tipo -> hora).
 const lastSent = new Map();
+function noteSent(imei, type) {
+  if (!lastSent.has(imei)) lastSent.set(imei, new Map());
+  lastSent.get(imei).set(type, Date.now());
+}
 const ACK_TYPES = new Set([0x48, 0x49, 0x80, 0x86, 0x92, 0x93]);
 
 /** Manda un comando a todas las conexiones abiertas de ese GPS. Devuelve cuántas y la trama. */
 export function sendTopinCommand(imei, name, value) {
   const frame = buildTopinCommand(name, value);
   const sockets = [...(openSockets.get(imei) ?? [])];
-  lastSent.set(imei, { type: TOPIN_COMMANDS[name].type, ts: Date.now() });
+  noteSent(imei, TOPIN_COMMANDS[name].type);
   for (const socket of sockets) socket.write(frame);
   console.log(`[TOPIN] → comando ${name}${value != null ? ` (${value})` : ""} | imei=${imei} | conexiones=${sockets.length} | hex=${frame.toString("hex")}`);
   return { sent: sockets.length, hex: frame.toString("hex"), label: TOPIN_COMMANDS[name].label };
+}
+
+/**
+ * Ajustes que se pidieron desde el panel y que el GPS podría olvidar si se reinicia o se queda sin
+ * batería: el servidor se los vuelve a mandar cada vez que se conecta.
+ */
+export function savedSettingsCommands(d) {
+  const cmds = [];
+  if (d?.requestedLocationIntervalSec) cmds.push(["locationInterval", d.requestedLocationIntervalSec]);
+  if (d?.motionAlarm === true) cmds.push(["motionOn", d.motionLevel ?? 1]);
+  if (d?.overspeedKmh > 0) cmds.push(["overspeed", d.overspeedKmh]);
+  return cmds;
 }
 
 /** Cierra las conexiones de ese GPS para que se reconecte y mande el estado. Devuelve cuántas cerró. */
@@ -433,6 +450,8 @@ export function createTopinSession(socket, id, options = {}) {
   const geolocator = options.geolocator ?? null;
   const places = options.places ?? null;
   const statusIntervalMin = options.statusIntervalMin ?? null;
+  const reapplyDelayMs = options.reapplyDelayMs ?? 5000;
+  const reapplyGapMs = options.reapplyGapMs ?? 1500;
   const LEARN_WINDOW_MS = 2 * 60_000;
   let buffer = Buffer.alloc(0);
   let imei = null;
@@ -524,6 +543,23 @@ export function createTopinSession(socket, id, options = {}) {
     if (alarms.includes("batería baja")) store.deviceLowBattery(imei);
   }
 
+  /** Unos segundos después del login, le vuelve a mandar los ajustes guardados (uno cada 1,5 s). */
+  function reapplySettings(deviceImei) {
+    const cmds = store ? savedSettingsCommands(store.devices.get(deviceImei)) : [];
+    cmds.forEach(([name, value], i) => {
+      const timer = setTimeout(() => {
+        if (!openSockets.get(deviceImei)?.has(socket)) return;
+        try {
+          noteSent(deviceImei, TOPIN_COMMANDS[name].type);
+          send(buildTopinCommand(name, value), `reaplica ajuste ${name} (${value})`);
+        } catch (e) {
+          logError(`[TOPIN] ${id} | no se pudo reaplicar ${name}:`, e.message);
+        }
+      }, reapplyDelayMs + i * reapplyGapMs);
+      timer.unref?.();
+    });
+  }
+
   function send(out, label) {
     try {
       socket.write(out);
@@ -554,15 +590,16 @@ export function createTopinSession(socket, id, options = {}) {
       }
       send(buildTopinResponse(f.length, 0x01, Buffer.from([0x01])), "0x01 login aceptado");
       sendTime(0x30);
+      reapplySettings(imei);
       return;
     }
 
     if (store && imei) store.countMessage(imei, hex2(f.type));
 
     // Confirmación de un comando que acabamos de mandar (no es una alarma nueva).
-    const sent = imei && lastSent.get(imei);
-    if (sent && ACK_TYPES.has(f.type) && sent.type === f.type && Date.now() - sent.ts < 15_000) {
-      lastSent.delete(imei);
+    const sentAt = imei && lastSent.get(imei)?.get(f.type);
+    if (sentAt && ACK_TYPES.has(f.type) && Date.now() - sentAt < 15_000) {
+      lastSent.get(imei).delete(f.type);
       log(`${base} | confirma el comando`);
       return;
     }

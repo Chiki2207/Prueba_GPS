@@ -150,3 +150,29 @@ test("sonar: 'Detener' nunca espera y el servidor lo apaga solo si nadie lo deti
     server.close();
   }
 });
+
+test("ajustes: al conectarse el GPS se le vuelven a mandar intervalo, movimiento y velocidad", async () => {
+  const store = new GpsStore({ persist: false });
+  const origLog = console.log;
+  console.log = () => {};
+  try {
+    store.updateDevice("123456789012345", {});
+    store.noteCommand("123456789012345", { name: "locationInterval", value: 60 });
+    store.noteCommand("123456789012345", { name: "motionOn", value: 1 });
+    store.noteCommand("123456789012345", { name: "overspeed", value: 30 });
+    const written = [];
+    const session = createTopinSession({ write: (b) => written.push(b.toString("hex")), destroy() {} }, "y", { store, log() {}, logError() {}, reapplyDelayMs: 10, reapplyGapMs: 10 });
+    session.onData(Buffer.from(LOGIN, "hex"));
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(written.includes("78780397003c0d0a"), "intervalo 60 s");
+    assert.ok(written.includes("78780292010d0a"), "movimiento");
+    assert.ok(written.includes("787802861e0d0a"), "velocidad 30");
+    // Las confirmaciones de los tres no son alarmas.
+    session.onData(Buffer.from("78780292010d0a", "hex"));
+    session.onData(Buffer.from("787802861e0d0a", "hex"));
+    assert.equal((store.listDevices()[0].alerts ?? []).length, 0);
+    session.onClose();
+  } finally {
+    console.log = origLog;
+  }
+});
