@@ -121,8 +121,8 @@ test("sesión: guarda el historial, alerta batería baja y avisa si se apaga sin
   try {
     frame("78780d01" + "0123456789012345" + "1a" + "0d0a"); // login
     frame("78781613" + "081afb0a43000000000000016000151a0c0b160b1e" + "0d0a"); // estado: 8 %, sin cargar
-    // La confirmación pide el estado cada 3 (byte de intervalo cambiado de 0a a 03).
-    assert.equal(sent.at(-1), "78781613" + "081afb0343000000000000016000151a0c0b160b1e" + "0d0a");
+    // La confirmación pide el estado cada 3 minutos con el formato corto del documento.
+    assert.equal(sent.at(-1), "78780213030d0a");
 
     let d = s.listDevices()[0];
     assert.equal(d.battery, 8);

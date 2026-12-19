@@ -84,3 +84,42 @@ test("panel: manda comandos permitidos, revisa valores y conexión, y los guarda
     server.close();
   }
 });
+
+test("alarmas: movimiento, velocidad y SOS van a la campanita (movimiento sin repetir en 10 min)", () => {
+  assert.equal(buildTopinCommand("motionOn", 1).toString("hex"), "78780292010d0a");
+  assert.equal(buildTopinCommand("motionOff").toString("hex"), "787801930d0a");
+  assert.equal(buildTopinCommand("overspeed", 0x50).toString("hex"), "78780286500d0a"); // ejemplo del documento
+  assert.throws(() => buildTopinCommand("motionOn", 9), /1 a 5/);
+  const store = new GpsStore({ persist: false });
+  const session = createTopinSession({ write() {}, destroy() {} }, "x", { store, log() {}, logError() {} });
+  const origLog = console.log;
+  console.log = () => {};
+  try {
+    session.onData(Buffer.from(LOGIN, "hex"));
+    session.onData(Buffer.from("787801940d0a", "hex"));
+    session.onData(Buffer.from("787801940d0a", "hex")); // otra sacudida: no repite
+    session.onData(Buffer.from("78780286280d0a", "hex"));
+    session.onData(Buffer.from("787801990d0a", "hex"));
+    const texts = store.listDevices()[0].alerts.map((a) => a.text);
+    assert.deepEqual(texts, ["Movimiento detectado", "Exceso de velocidad (más de 40 km/h)", "SOS: presionaron el botón de emergencia"]);
+  } finally {
+    console.log = origLog;
+  }
+});
+
+test("confirmación: si el GPS devuelve el comando recién mandado no es una alarma", () => {
+  const store = new GpsStore({ persist: false });
+  const session = createTopinSession({ write() {}, destroy() {} }, "x", { store, log() {}, logError() {} });
+  const origLog = console.log;
+  console.log = () => {};
+  try {
+    session.onData(Buffer.from(LOGIN, "hex"));
+    sendTopinCommand("123456789012345", "overspeed", 40);
+    session.onData(Buffer.from("78780286280d0a", "hex")); // confirma
+    assert.equal((store.listDevices()[0].alerts ?? []).length, 0);
+    session.onData(Buffer.from("78780286280d0a", "hex")); // ahora sí: va rápido
+    assert.equal(store.listDevices()[0].alerts.at(-1).type, "overspeed");
+  } finally {
+    console.log = origLog;
+  }
+});

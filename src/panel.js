@@ -153,7 +153,7 @@ export function createPanelRouter({ store, places = null, geolocatorName = "?", 
   });
 
   // Comandos al GPS por internet (sin SMS). Solo los de esta lista; valores revisados en topin.js.
-  const COMMANDS = new Set(["locate", "findOn", "findOff", "locationInterval", "statusInterval", "restart"]);
+  const COMMANDS = new Set(["locate", "findOn", "findOff", "locationInterval", "statusInterval", "restart", "motionOn", "motionOff", "overspeed"]);
   const lastCommand = new Map();
   router.post("/api/gps/devices/:imei/command", express.json({ limit: "2kb" }), (req, res) => {
     const d = store.devices.get(req.params.imei);

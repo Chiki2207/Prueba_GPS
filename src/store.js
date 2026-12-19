@@ -212,6 +212,14 @@ export class GpsStore {
     return a;
   }
 
+  /** Igual que addAlert, pero no repite el mismo tipo dentro de `windowMs`. */
+  addAlertOnce(imei, alert, windowMs) {
+    const d = this.#device(imei);
+    const last = [...(d.alerts ?? [])].reverse().find((a) => a.type === alert.type);
+    if (last && Date.now() - last.ts < windowMs) return null;
+    return this.addAlert(imei, alert);
+  }
+
   /**
    * Lectura de batería del mensaje de estado: la guarda en el historial (para calcular cuánto
    * dura) y genera las alertas que toquen. Devuelve las alertas nuevas.
@@ -253,6 +261,9 @@ export class GpsStore {
     d.commands = [...(d.commands ?? []), c].slice(-20);
     if (command.name === "locationInterval") d.requestedLocationIntervalSec = command.value;
     if (command.name === "statusInterval") d.requestedStatusIntervalMin = command.value;
+    if (command.name === "motionOn") d.motionAlarm = true;
+    if (command.name === "motionOff") d.motionAlarm = false;
+    if (command.name === "overspeed") d.overspeedKmh = command.value;
     this.#changed(imei);
     return c;
   }

@@ -848,22 +848,29 @@
     }
     function renderConfig(d) {
       const locNow = d.intervalSec ?? d.requestedLocationIntervalSec ?? null;
-      const stNow = d.requestedStatusIntervalMin ?? d.batteryEstimate?.readingEveryMin ?? null;
       const seg = (id, options, current) => `<div class="segmented" id="${id}">${options.map(([v, l]) => `<button data-v="${v}" class="${v === current ? "active" : ""}">${l}</button>`).join("")}</div>`;
       const pendingLoc = d.requestedLocationIntervalSec && d.intervalSec && d.requestedLocationIntervalSec !== d.intervalSec ? `pedido ${fmtSecs(d.requestedLocationIntervalSec)}` : "";
       document.getElementById("configCard").innerHTML = `
         <div class="card-title"><span class="bubble">${ic("tune", 17)}</span>Configuración</div>
         <div class="cfg-label"><span class="ri">${ic("pin", 16)}</span>Ubicación cada<span class="muted">${esc(pendingLoc)}</span></div>
         ${seg("cfgLoc", [[30, "30 s"], [60, "1 min"], [300, "5 min"], [600, "10 min"]], locNow)}
-        <div class="cfg-label"><span class="ri">${ic("battery", 16)}</span>Batería cada</div>
-        ${seg("cfgStatus", [[1, "1 min"], [3, "3 min"], [8, "8 min"]], stNow)}
+        <div class="cfg-label"><span class="ri">${ic("touch", 16)}</span>Alerta de movimiento</div>
+        ${seg("cfgMotion", [[0, "Apagada"], [1, "Encendida"]], d.motionAlarm ? 1 : d.motionAlarm === false ? 0 : null)}
+        <div class="cfg-label"><span class="ri">${ic("speed", 16)}</span>Alerta de velocidad</div>
+        ${seg("cfgSpeed", [[0, "Apagada"], [20, "20 km/h"], [40, "40 km/h"], [60, "60 km/h"]], d.overspeedKmh ?? null)}
         <button class="btn ghost" id="cmdRestart" style="width:100%;margin-top:14px">${ic("refresh", 16)}Reiniciar GPS</button>`;
       document.querySelectorAll("#cfgLoc button").forEach((b) => b.addEventListener("click", async () => {
         if (await sendCmd("locationInterval", Number(b.dataset.v))) showToast({ level: "info", type: "cmd", ts: Date.now(), text: `Ubicación cada ${fmtSecs(Number(b.dataset.v))}` });
         refresh();
       }));
-      document.querySelectorAll("#cfgStatus button").forEach((b) => b.addEventListener("click", async () => {
-        if (await sendCmd("statusInterval", Number(b.dataset.v))) showToast({ level: "info", type: "cmd", ts: Date.now(), text: `Batería cada ${b.dataset.v} min` });
+      document.querySelectorAll("#cfgMotion button").forEach((b) => b.addEventListener("click", async () => {
+        const on = b.dataset.v === "1";
+        if (await sendCmd(on ? "motionOn" : "motionOff", on ? 1 : undefined)) showToast({ level: "info", type: "cmd", ts: Date.now(), text: on ? "Alerta de movimiento encendida" : "Alerta de movimiento apagada" });
+        refresh();
+      }));
+      document.querySelectorAll("#cfgSpeed button").forEach((b) => b.addEventListener("click", async () => {
+        const v = Number(b.dataset.v);
+        if (await sendCmd("overspeed", v)) showToast({ level: "info", type: "cmd", ts: Date.now(), text: v ? `Alerta si pasa de ${v} km/h` : "Alerta de velocidad apagada" });
         refresh();
       }));
       document.getElementById("cmdRestart").addEventListener("click", async () => {
@@ -898,7 +905,7 @@
 
     // ---------- Campanita ----------
     const seenKey = (imei) => `gpsPanel.alertsSeen.${imei}`;
-    const alertIcon = (a) => ({ charger_on: "plug", charger_off: "plug", offline_low: "power", battery_full: "full" })[a.type] ?? (a.level === "info" ? "info" : "warn");
+    const alertIcon = (a) => ({ charger_on: "plug", charger_off: "plug", offline_low: "power", battery_full: "full", sos: "warn", motion: "touch", overspeed: "speed" })[a.type] ?? (a.level === "info" ? "info" : "warn");
     const alertHtml = (a, unread) => `<div class="alert${unread ? " unread" : ""}"><div class="ic ${esc(a.level)}">${ic(alertIcon(a), 18)}</div><div><div class="t">${esc(a.text)}</div><div class="when">${esc(ago(a.ts))} · ${esc(fmtClock(a.ts))}</div></div></div>`;
     document.getElementById("bellIcon").innerHTML = ic("bell", 22);
     document.getElementById("alertsTitle").innerHTML = `${ic("bell", 18)}Alertas`;

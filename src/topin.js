@@ -363,6 +363,25 @@ export const TOPIN_COMMANDS = {
     },
   },
   restart: { type: 0x48, label: "Reiniciar", build: () => Buffer.alloc(0) },
+  // Alarma de movimiento: el GPS manda 0x94 cuando lo mueven/sacuden. Nivel de sensibilidad 1 a 5.
+  motionOn: {
+    type: 0x92,
+    label: "Alerta de movimiento",
+    build(level = 1) {
+      if (!Number.isInteger(level) || level < 1 || level > 5) throw new Error("la sensibilidad va de 1 a 5");
+      return Buffer.from([level]);
+    },
+  },
+  motionOff: { type: 0x93, label: "Sin alerta de movimiento", build: () => Buffer.alloc(0) },
+  // Alarma de velocidad: el GPS manda 0x86 si pasa de esos km/h (0 = apagada).
+  overspeed: {
+    type: 0x86,
+    label: "Alerta de velocidad",
+    build(kmh) {
+      if (!Number.isInteger(kmh) || kmh < 0 || kmh > 255) throw new Error("la velocidad va de 0 a 255 km/h");
+      return Buffer.from([kmh]);
+    },
+  },
 };
 
 /** Trama de un comando: 78 78 | largo (tipo + contenido) | tipo | contenido | 0D 0A. Falla si el valor no sirve. */
@@ -373,10 +392,15 @@ export function buildTopinCommand(name, value) {
   return buildTopinResponse(1 + content.length, cmd.type, content);
 }
 
+// Último comando por GPS: el equipo lo confirma devolviendo el mismo tipo (visto con 0x80 y 0x49).
+const lastSent = new Map();
+const ACK_TYPES = new Set([0x48, 0x49, 0x80, 0x86, 0x92, 0x93]);
+
 /** Manda un comando a todas las conexiones abiertas de ese GPS. Devuelve cuántas y la trama. */
 export function sendTopinCommand(imei, name, value) {
   const frame = buildTopinCommand(name, value);
   const sockets = [...(openSockets.get(imei) ?? [])];
+  lastSent.set(imei, { type: TOPIN_COMMANDS[name].type, ts: Date.now() });
   for (const socket of sockets) socket.write(frame);
   console.log(`[TOPIN] → comando ${name}${value != null ? ` (${value})` : ""} | imei=${imei} | conexiones=${sockets.length} | hex=${frame.toString("hex")}`);
   return { sent: sockets.length, hex: frame.toString("hex"), label: TOPIN_COMMANDS[name].label };
@@ -535,6 +559,14 @@ export function createTopinSession(socket, id, options = {}) {
 
     if (store && imei) store.countMessage(imei, hex2(f.type));
 
+    // Confirmación de un comando que acabamos de mandar (no es una alarma nueva).
+    const sent = imei && lastSent.get(imei);
+    if (sent && ACK_TYPES.has(f.type) && sent.type === f.type && Date.now() - sent.ts < 15_000) {
+      lastSent.delete(imei);
+      log(`${base} | confirma el comando`);
+      return;
+    }
+
     if (f.type === 0x10 || f.type === 0x11) {
       const g = parseGps(f.content);
       log(`[GPS-TOPIN] ${id} | imei=${imei ?? "?"} | ${f.type === 0x11 ? "guardado | " : ""}${describeGps(g)}`);
@@ -577,13 +609,10 @@ export function createTopinSession(socket, id, options = {}) {
         });
         store.recordBattery(imei, { battery: s.battery, charging: s.charging });
       }
-      // Normalmente se devuelve lo mismo que mandó. En prueba: pedir el estado cada N minutos.
-      const reply = Buffer.from(f.content);
-      if (statusIntervalMin && reply.length >= 4) reply[3] = statusIntervalMin;
-      send(
-        buildTopinResponse(f.length, 0x13, reply),
-        statusIntervalMin ? `0x13 confirmación (pide estado cada ${statusIntervalMin})` : "0x13 confirmación",
-      );
+      // Normalmente se devuelve lo mismo que mandó. En prueba: responder con el intervalo de estado
+      // en minutos, como dice el documento de Topin (78 78 02 13 MM 0D 0A).
+      if (statusIntervalMin) send(buildTopinResponse(2, 0x13, Buffer.from([statusIntervalMin])), `0x13 confirmación (pide estado cada ${statusIntervalMin} min)`);
+      else send(buildTopinResponse(f.length, 0x13, f.content), "0x13 confirmación");
       return;
     }
 
@@ -626,8 +655,13 @@ export function createTopinSession(socket, id, options = {}) {
       return;
     }
 
-    if ((f.type === 0x94 || f.type === 0x99) && store && imei) {
-      store.updateDevice(imei, { lastAlarms: [f.type === 0x99 ? "SOS" : "vibración"], lastAlarmAt: Date.now() });
+    if ((f.type === 0x94 || f.type === 0x99 || f.type === 0x86) && store && imei) {
+      const kmh = f.type === 0x86 ? f.content[0] : null;
+      store.updateDevice(imei, { lastAlarms: [f.type === 0x99 ? "SOS" : f.type === 0x86 ? "exceso de velocidad" : "movimiento"], lastAlarmAt: Date.now() });
+      // A la campanita. El movimiento se avisa máximo cada 10 min para no llenarla.
+      if (f.type === 0x99) store.addAlert(imei, { type: "sos", level: "critical", text: "SOS: presionaron el botón de emergencia" });
+      if (f.type === 0x94) store.addAlertOnce(imei, { type: "motion", level: "warning", text: "Movimiento detectado" }, 10 * 60_000);
+      if (f.type === 0x86) store.addAlertOnce(imei, { type: "overspeed", level: "warning", text: `Exceso de velocidad${kmh ? ` (más de ${kmh} km/h)` : ""}` }, 10 * 60_000);
     }
 
     // 0x94 vibración, 0x99 SOS y demás: solo registrar (Traccar no responde a estos).
